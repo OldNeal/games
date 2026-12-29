@@ -1,0 +1,478 @@
+import asyncio
+import json5
+from html import escape
+from weakref import WeakValueDictionary
+
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+
+from app.exception.games import GameError, StaleBoardError
+from app.logging.base import botlog
+from app.logic import mafia
+from app.logic.configuration import GROUPS, config
+from app.logic.games import END, GamesLogic, now
+from app.service.base import BaseService
+from app.tg.buttons.games import GamesIKB
+from app.tg.callback.games import PrivateGameCall
+from app.tg.deep.games import JoinDeep
+from app.tg.text.games import GamesText
+from app.validate.tg import AnswerBody
+
+
+class GamesService(BaseService):
+    logic_class = GamesLogic
+    ikb_class = GamesIKB
+    text_class = GamesText
+    locks = WeakValueDictionary()
+    deadlines = {}
+    reminders = {}
+    reminder_times = {}
+    last_words = {}
+    end_requests = {}
+    ready = asyncio.Event()
+
+    async def command(self, name, args):
+        if not self.ready.is_set():
+            raise GameError("Амон восстанавливает партии. Попробуйте через несколько секунд.")
+        dm = self.chat.type == "private"
+        if name == "roles":
+            await self.roles()
+        elif name == "settings":
+            await self.settings(args=args)
+        elif name == "endgame":
+            await self.request_endgame()
+        elif name == "start" and args.startswith("join_"):
+            if not dm:
+                raise GameError("Вступить можно в личном чате с Амоном.")
+            sid, invite = JoinDeep.parse(args)
+            await self.change(sid, self.logic.join(sid, invite))
+            await self.answer([AnswerBody(text=(
+                "✅ <b>Вы в игре!</b> Роль пришлю при старте.\n🎴 Мои партии — /mygames"
+            ))])
+        elif name == "mafia":
+            if dm or self.message.sender_chat:
+                raise GameError("Отправьте /mafia от своего имени в группе.")
+            row = await self.logic.create(self.thread_id)
+            self.schedule(row)
+            async with self.locks.setdefault(row.id, asyncio.Lock()):
+                await self.lobby(row)
+        elif name in ("leave", "mygames"):
+            if not dm:
+                raise GameError("Откройте /mygames в личном чате с Амоном.")
+            rows = [row for row in await self.logic.active()
+                    if self.tg_id in row.players]
+            if not rows:
+                await self.answer([AnswerBody(text=(
+                    "🎭 Нет активных партий. Для старта — /mafia в группе."
+                ))])
+            for row in rows:
+                await self.card(row, self.tg_id)
+        else:
+            await self.answer([AnswerBody(text=self.text.menu, reply_markup=self.IKB.menu())])
+
+    async def settings(self, call=None, args="", state=None, editor_id=None):
+        if self.chat.type == "private" or self.message.sender_chat:
+            raise GameError("Откройте /settings от своего имени в теме партии.")
+        if call and call.tg_id not in (0, self.tg_id):
+            raise GameError("Откройте свой редактор через /settings.")
+        row = next((row for row in await self.logic.active()
+                    if (row.chat_id, row.thread_id) == (self.chat.id, self.thread_id)), None)
+        if not row or row.state["status"] != "lobby" or (call and row.id != call.session):
+            if state:
+                await state.clear()
+            raise GameError("Настройки доступны только во время набора.")
+        if self.tg_id != row.state["creator"]:
+            member = await self.bot.get_chat_member(self.chat.id, self.tg_id)
+            if member.status not in ("creator", "administrator"):
+                if state:
+                    await state.clear()
+                raise GameError("Настройки доступны создателю партии и администраторам.")
+        group = call.group if call else "timers"
+        if group not in GROUPS:
+            raise GameError("Откройте /settings ещё раз.")
+        action = call.action if call else "show"
+        if action == "input" and call.key not in GROUPS[group][1]:
+            raise GameError("Неизвестный параметр.")
+        if action in ("input", "json_input") and call.revision != row.state.get("config_revision", 0):
+            if state:
+                await state.clear()
+            raise GameError("Настройки изменились. Откройте /settings ещё раз.")
+
+        if action == "close":
+            await state.clear()
+            await self.callback.answer()
+            await self.group(row, AnswerBody(text="↩️ К набору · /settings", edit_message=True),
+                             self.message.message_id)
+            return
+
+        entering = action in ("input", "json_input") and editor_id is None
+        screen = action if entering or action == "json" else "show"
+        if args or action in ("toggle", "default", "reset", "reset_all"):
+            if action == "input":
+                try:
+                    changes = {call.key: int(args)}
+                except ValueError as exc:
+                    raise GameError("Введите целое число.") from exc
+            else:
+                try:
+                    changes = json5.loads(args, allow_duplicate_keys=False) if args else {}
+                except ValueError as exc:
+                    raise GameError('Проверьте JSON. Пример {"night_seconds": 90}') from exc
+            row = await self.change(row.id, self.logic.configure(row.id, self.thread_id, changes, call))
+            if action == "json_input":
+                screen = "json"
+        if state:
+            await state.clear()
+        if self.callback:
+            if action == "toggle":
+                item = GROUPS[group][1][call.key]
+                value = item.display(config(row.state)[call.key])
+                await self.callback.answer(f"{item.emodzi} {item.name} — {value}\n{item.description}")
+            else:
+                await self.callback.answer()
+            if self.message.message_id != row.state.get("message"):
+                editor_id = self.message.message_id
+        key = call.key if call else ""
+        body = AnswerBody(text=self.text.settings(row.state, group, screen, key),
+                          reply_markup=self.IKB.settings(row, group, screen, key))
+        if editor_id:
+            try:
+                await self.group(row, body.model_copy(update={"edit_message": True}), editor_id)
+            except TelegramBadRequest as exc:
+                if "not modified" not in str(exc):
+                    [sent] = await self.group(row, body)
+                    editor_id = sent.message_id
+        else:
+            [sent] = await self.group(row, body)
+            editor_id = sent.message_id
+        if entering:
+            return editor_id
+
+    async def roles(self):
+        await self.answer([AnswerBody(text=self.text.roles, reply_markup=self.IKB.roles())])
+
+    async def role(self, role):
+        if role == "list":
+            await self.callback.answer()
+            await self.roles()
+        else:
+            rules = None
+            if self.chat.type != "private":
+                row = next((row for row in await self.logic.active()
+                            if (row.chat_id, row.thread_id) == (self.chat.id, self.thread_id)), None)
+                if row:
+                    rules = config(row.state)
+            description = self.text.role_description(role, rules) if rules else self.text.role_description(role)
+            await self.callback.answer(description, show_alert=True)
+
+    async def history(self, call):
+        row = await self.logic.client.game_session(call.session)
+        if (row.game != "mafia" or row.state["status"] != "finished"
+                or (self.chat.id, self.thread_id) != (row.chat_id, row.thread_id)):
+            raise GameError("Хроника доступна в исходной теме после завершения партии.")
+        pages = self.text.history_pages(row.state)
+        if not pages or not -1 <= call.page < len(pages):
+            raise GameError("Эта страница недоступна.")
+        page = max(0, call.page)
+        text = f"{pages[page]}\n\n📄 {page + 1} из {len(pages)}"
+        markup = self.IKB.history(row.id, page, len(pages)) if len(pages) > 1 else None
+        await self.callback.answer()
+        await self.group(row, AnswerBody(text=text, reply_markup=markup, edit_message=call.page >= 0),
+                         self.message.message_id)
+
+    async def private_text(self, text):
+        if not self.ready.is_set():
+            raise GameError("Идёт восстановление партий.")
+        if not text or len(text) > 500:
+            raise GameError("Напишите сообщение до 500 символов.")
+        reply = self.message.reply_to_message
+        if reply and reply.from_user and reply.from_user.id == self.bot.id:
+            key = (self.tg_id, reply.message_id)
+            if key in self.last_words:
+                row = self.last_words.pop(key)
+                name = escape(row.state["players"][str(self.tg_id)]["name"])
+                await self.group(row, AnswerBody(text=f"🕯 <b>Последние слова · {name}</b>\n{escape(text)}"))
+                await self.answer([AnswerBody(text="✅ Последние слова отправлены в группу.")])
+                return
+            if not reply.reply_markup and reply.text and reply.text.startswith("🕯 Последние слова"):
+                raise GameError("Время для последних слов истекло или сообщение уже отправлено.")
+        rows = [row for row in await self.logic.active()
+                if mafia.chat_recipients(row.state, self.tg_id, now())]
+        if reply and reply.reply_markup:
+            if not reply.from_user or reply.from_user.id != self.bot.id:
+                raise GameError("Ответьте на карточку роли из /mygames.")
+            button = reply.reply_markup.inline_keyboard[0][0]
+            try:
+                call = PrivateGameCall.unpack(button.callback_data or "")
+            except (TypeError, ValueError):
+                raise GameError("Ответьте на карточку роли из /mygames.")
+            rows = [row for row in rows if call.tg_id == self.tg_id and call.session == row.id
+                    and call.phase == row.state["phase"]]
+        if not rows:
+            raise GameError("Сейчас чат мафии недоступен. Откройте /mygames.")
+        if len(rows) > 1:
+            raise GameError("Откройте /mygames и ответьте на карточку роли в нужной партии.")
+
+        await self.mafia_chat(rows[0], text)
+
+    async def mafia_chat(self, row, text):
+        async with self.locks.setdefault(row.id, asyncio.Lock()):
+            current = await self.logic.client.game_session(row.id)
+            recipients = mafia.chat_recipients(current.state, self.tg_id, now())
+            if not recipients or current.state["phase"] != row.state["phase"]:
+                raise GameError("Эта ночь закончилась. Откройте /mygames.")
+            body = AnswerBody(text=self.text.mafia_message(current.state, self.tg_id, text))
+            delivered = sum(await asyncio.gather(*(self.private(uid, body) for uid in recipients)))
+        if not delivered:
+            raise GameError("Не удалось доставить сообщение сообщникам.")
+        await self.answer([AnswerBody(text=f"✅ Доставлено · {delivered} из {len(recipients)}")])
+
+    async def require_admin(self, chat_id):
+        member = await self.bot.get_chat_member(chat_id, self.tg_id)
+        if member.status not in ("creator", "administrator"):
+            raise GameError("Завершить партию может только администратор группы.")
+
+    async def request_endgame(self):
+        if self.chat.type == "private" or self.message.sender_chat:
+            raise GameError("Отправьте /endgame от своего имени в теме партии.")
+        await self.require_admin(self.chat.id)
+        row = next((row for row in await self.logic.active()
+                    if (row.chat_id, row.thread_id) == (self.chat.id, self.thread_id)), None)
+        if not row:
+            raise GameError("В этой теме нет активной партии.")
+        text = f"🛑 <b>Завершить партию в группе «{escape(row.state['title'])}»?</b>\n\nПодтвердите в течение 30 секунд."
+        try:
+            [sent] = await self.answer([AnswerBody(text=text, reply_markup=self.IKB.endgame(row))],
+                                       chat_id=self.tg_id)
+        except TelegramAPIError:
+            raise GameError("Откройте личный чат с Амоном, отправьте /start и повторите /endgame в группе.")
+        key = (self.tg_id, sent.message_id)
+        self.end_requests[key] = (row.id, row.chat_id)
+        asyncio.get_running_loop().call_later(30, self.end_requests.pop, key, None)
+        await self.answer([AnswerBody(text="📩 Подтверждение отправлено администратору в личку.")])
+
+    async def confirm_endgame(self, call):
+        if (self.chat.type != "private" or not isinstance(call, PrivateGameCall)
+                or call.tg_id != self.tg_id or call.target not in (0, 1)):
+            raise GameError("Откройте запрос на завершение в личке.")
+        request = self.end_requests.pop((self.tg_id, self.message.message_id), None)
+        if not request or request[0] != call.session:
+            raise GameError("Подтверждение устарело. Повторите /endgame в группе.")
+        if call.target:
+            await self.require_admin(request[1])
+            await self.change(call.session, self.logic.endgame(call.session, request[1]))
+        await self.callback.answer("🛑 Партия завершена" if call.target else "Игра продолжается")
+        await self.clear_buttons(self.chat.id, self.message.message_id)
+
+    async def clear_buttons(self, chat_id, message_id):
+        try:
+            await self.bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id)
+        except TelegramAPIError:
+            botlog.logger.warning("Не удалось убрать кнопки", message_id=message_id)
+
+    async def action(self, call):
+        if not self.ready.is_set():
+            raise GameError("Идёт восстановление партий.")
+        if call.action == "end":
+            return await self.confirm_endgame(call)
+        if call.action == "selected" and self.chat.type == "private":
+            return await self.callback.answer("🔒 Ход уже принят. Изменить или отменить его нельзя.")
+        if call.action == "cancel":
+            raise GameError("Кнопка устарела. Администратор может завершить игру через /endgame.")
+        night = call.action == "vote" and self.chat.type == "private"
+        try:
+            await self.change(call.session, self.logic.action(call, self.thread_id, self.message.message_id),
+                              night_call=call if night else None)
+        except StaleBoardError:
+            await self.clear_buttons(self.chat.id, self.message.message_id)
+            raise
+        if not night:
+            if call.action == "confirm":
+                await self.callback.answer("👍 Исключить" if call.target else "👎 Оставить")
+            elif call.action == "vote":
+                await self.callback.answer("🤚 Вы воздержались" if call.target == 0 else "🗳 Голос принят")
+            else:
+                await self.callback.answer("✅ Готово")
+
+    @classmethod
+    def schedule(cls, row):
+        if row.state["status"] in END:
+            cls.deadlines.pop(row.id, None)
+            cls.reminders.pop(row.id, None)
+            cls.reminder_times.pop(row.id, None)
+        else:
+            cls.deadlines[row.id] = row.state["deadline"]
+            if row.state["status"] in ("night", "day", "confirm") and config(row.state)["reminder_seconds"]:
+                phase = row.state["phase"]
+                if cls.reminders.get(row.id, (None, False))[0] != phase:
+                    cls.reminders[row.id] = (phase, False)
+                cls.reminder_times[row.id] = row.state["deadline"] - config(row.state)["reminder_seconds"]
+            else:
+                cls.reminders.pop(row.id, None)
+                cls.reminder_times.pop(row.id, None)
+
+    async def remind(self, sid):
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            row = await self.logic.client.game_session(sid)
+            state = row.state
+            remaining = state["deadline"] - now()
+            if (state["status"] not in ("night", "day", "confirm")
+                    or not 0 < remaining <= config(state)["reminder_seconds"]
+                    or self.reminders.get(sid) != (state["phase"], False)):
+                return
+            self.reminders[sid] = (state["phase"], True)
+            waiting = mafia.waiting_players(state)
+            if state["status"] == "night":
+                body = AnswerBody(text=f"🌙 До конца ночи — {remaining} сек. Ход — /mygames")
+                await asyncio.gather(*(self.private(uid, body) for uid in waiting if mafia.targets(state, uid)))
+            elif waiting:
+                names = ", ".join(escape(state["players"][str(uid)]["name"]) for uid in waiting)
+                await self.group(row, AnswerBody(text=f"⏳ До конца голосования — {remaining} сек.\n"
+                                                       f"Ещё не голосовали — {names}"))
+
+    async def change(self, sid, operation, restored=False, night_call=None):
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            row, before = await operation
+            self.schedule(row)
+            if before is not None:
+                if night_call is not None:
+                    await self.confirm_night(row, night_call)
+                await self.publish(row, before, restored)
+            return row
+
+    async def confirm_night(self, row, call):
+        try:
+            await self.callback.answer("✅ Ход принят")
+        except TelegramAPIError:
+            botlog.logger.warning("Не удалось подтвердить нажатие", session_id=row.id)
+        text = self.text.confirmation(row, self.tg_id, call.target)
+        markup = self.IKB.controls(row, private=True) if row.state["phase"] == call.phase else None
+        try:
+            await self.bot.edit_message_reply_markup(
+                chat_id=self.tg_id, message_id=self.message.message_id, reply_markup=markup,
+            )
+        except TelegramAPIError:
+            botlog.logger.warning("Не удалось убрать цели", session_id=row.id)
+        await self.private(self.tg_id, AnswerBody(text=text))
+
+    async def private(self, uid, body):
+        try:
+            await self.answer([body], chat_id=uid)
+            return True
+        except TelegramAPIError:
+            botlog.logger.warning("Не удалось отправить личное сообщение", tg_id=uid)
+            return False
+
+    async def card(self, row, uid):
+        text, targets = self.text.card(row, uid)
+        markup = self.ikb_class(uid).controls(row, targets=targets, private=True)
+        await self.private(uid, AnswerBody(text=text, reply_markup=markup))
+
+    async def farewell_prompt(self, row, uid):
+        try:
+            [sent] = await self.answer([AnswerBody(text=self.text.farewell(row))], chat_id=uid)
+        except TelegramAPIError:
+            botlog.logger.warning("Не удалось предложить последние слова", tg_id=uid)
+            return
+        key = (uid, sent.message_id)
+        self.last_words[key] = row
+        asyncio.get_running_loop().call_later(config(row.state)["farewell_seconds"], self.last_words.pop, key, None)
+
+    async def group(self, row, body, message_id=None):
+        return await self.answer([body], chat_id=row.chat_id, thread_id=row.thread_id, message_id=message_id)
+
+    async def lobby(self, row, restored=False):
+        url = await JoinDeep.url(self.bot, row)
+        body = AnswerBody(text=self.text.lobby(row, now()), reply_markup=self.IKB.controls(row, join_url=url))
+        if row.state.get("message"):
+            try:
+                await self.group(row, body.model_copy(update={"edit_message": True}), row.state["message"])
+                if restored:
+                    await self.pin_lobby(row)
+                return
+            except TelegramBadRequest as exc:
+                if "not modified" in str(exc):
+                    return
+        [sent] = await self.group(row, body)
+        row.state["message"] = sent.message_id
+        await self.logic.save(row)
+        await self.pin_lobby(row)
+
+    async def pin_lobby(self, row):
+        try:
+            await self.bot.pin_chat_message(
+                chat_id=row.chat_id, message_id=row.state["message"], disable_notification=True,
+            )
+        except TelegramAPIError:
+            botlog.logger.warning("Не удалось закрепить набор", session_id=row.id)
+
+    async def board(self, row, closed=None):
+        state = row.state
+        duration = max(0, state["deadline"] - now())
+        text = self.text.board(state, duration, closed)
+        targets = row.players if state["status"] == "day" else []
+        markup = None if closed else self.IKB.controls(row, targets=targets)
+        message = state.get("board_message")
+        if not closed and state.get("board_phase") != state["phase"]:
+            message = None
+        if message:
+            try:
+                await self.group(row, AnswerBody(text=text, reply_markup=markup, edit_message=True), message)
+                return
+            except TelegramBadRequest as exc:
+                if "not modified" in str(exc):
+                    return
+            except TelegramAPIError:
+                botlog.logger.warning("Не удалось обновить табло", session_id=row.id)
+                return
+        if not closed:
+            [sent] = await self.group(row, AnswerBody(text=text, reply_markup=markup))
+            state["board_message"] = sent.message_id
+            state["board_phase"] = state["phase"]
+            await self.logic.save(row)
+            if message and message != sent.message_id:
+                await self.clear_buttons(row.chat_id, message)
+
+    async def publish(self, row, before, restored):
+        state = row.state
+        status = state["status"]
+        if before == "lobby" and status != "lobby" and state.get("message"):
+            try:
+                await self.bot.unpin_chat_message(chat_id=row.chat_id, message_id=state["message"])
+            except TelegramAPIError:
+                botlog.logger.warning("Не удалось открепить набор", session_id=row.id)
+            await self.clear_buttons(row.chat_id, state["message"])
+        public = []
+        for event in state["events"]:
+            text = escape(event["text"])
+            if event["to"] is None:
+                public.append(text)
+            else:
+                await self.private(event["to"], AnswerBody(text=f"<b>{escape(state['title'])}</b>\n{text}"))
+        if public:
+            await self.group(row, AnswerBody(text="\n".join(public)))
+        if before in ("day", "confirm") and status != before:
+            if state.get("board_message"):
+                await self.board(row, closed=before)
+                state.pop("board_message")
+        if before == "night" and status in ("discussion", "finished"):
+            await self.group(row, AnswerBody(text=self.text.night_summary(state)))
+        if status == "finished":
+            markup = self.IKB.history(row.id) if state.get("history") else None
+            await self.group(row, AnswerBody(text=self.text.results(state), reply_markup=markup))
+        elif status == "lobby":
+            await self.lobby(row, restored)
+        elif status in ("day", "confirm"):
+            await self.board(row)
+        elif status not in END and (before != status or restored):
+            duration = max(0, state["deadline"] - now())
+            if status == "night":
+                text = self.text.night_summary(state, duration)
+            else:
+                text = self.text.phase(status, duration)
+            await self.group(row, AnswerBody(text=text))
+            if status == "night":
+                await asyncio.gather(*(self.card(row, uid) for uid in row.players
+                                       if before == "lobby" or restored or mafia.targets(state, uid)))
+
+        await asyncio.gather(*(self.farewell_prompt(row, event["last_words"])
+                               for event in state["events"] if "last_words" in event))

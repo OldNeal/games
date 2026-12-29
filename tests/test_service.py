@@ -1,0 +1,418 @@
+import asyncio
+import os
+import unittest
+from copy import deepcopy
+from types import SimpleNamespace as Obj
+from unittest.mock import AsyncMock, patch
+
+os.environ.update(bot_token="123456:fake", core_url="http://localhost")
+
+from app.logic import mafia, games
+from app.core import client
+from app.core.schemas import GameSession
+from app.service.games import GamesService
+from app.tg.handlers.games import games_router
+from app.tg.callback.games import GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
+from app.tg.text.games import GamesText
+from app.role_metadata import ROLES
+from aiogram.types import Message, CallbackQuery, User, Chat, Update
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.memory import MemoryStorage, StorageKey
+from datetime import datetime, timezone
+
+
+class ServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        GamesService.ready.set()
+        GamesService.deadlines.clear()
+        GamesService.reminders.clear()
+        GamesService.last_words.clear()
+        GamesService.end_requests.clear()
+        self.addCleanup(GamesService.end_requests.clear)
+        self.addCleanup(GamesService.last_words.clear)
+        self.bot = AsyncMock()
+        self.bot.me.return_value = Obj(username="test_bot")
+        self.bot.send_message.return_value = Obj(message_id=7)
+        self.row = {}
+        self.history = []
+
+        async def create(chat, thread, game, state):
+            self.row = dict(id=11, version=1, chat_id=chat, thread_id=thread, game=game, state=deepcopy(state))
+            return GameSession.model_validate(deepcopy(self.row))
+
+        async def get(sid):
+            self.assertEqual(sid, 11)
+            return GameSession.model_validate(deepcopy(self.row))
+
+        async def save(sid, version, state):
+            self.assertEqual(version, self.row["version"])
+            self.row.update(version=version + 1, state=deepcopy(state))
+            self.history.append(deepcopy(state))
+            return GameSession.model_validate(deepcopy(self.row))
+
+        self.enterContext(patch.object(client, "game_session_create", create))
+        self.enterContext(patch.multiple(client, game_session=get, game_session_update=save, game_account=AsyncMock()))
+        self.enterContext(patch.object(mafia.random, "shuffle"))
+        self.enterContext(patch.object(games, "now", return_value=1000))
+        self.enterContext(patch("app.service.games.now", return_value=1000))
+
+    def message(self, uid, dm=False):
+        return Message(
+            message_id=1, date=datetime.now(timezone.utc),
+            from_user=User(id=uid, first_name=f"<{uid}>", is_bot=False),
+            chat=Chat(type="private" if dm else "supergroup", id=uid if dm else -20, title="Группа"),
+            message_thread_id=12 if not dm else None, is_topic_message=not dm,
+        ).as_(self.bot)
+
+    async def command(self, uid, name, args="", dm=False):
+        msg = self.message(uid, dm).model_copy(update={"text": f"/{name} {args}".strip()})
+        await games_router.propagate_event(update_type="message", event=msg, bot=self.bot)
+
+    async def private_text(self, uid, text, reply=None):
+        msg = self.message(uid, True).model_copy(update={"text": text, "reply_to_message": reply})
+        await games_router.propagate_event(update_type="message", event=msg, bot=self.bot)
+
+    async def click(self, uid, action, phase, target=0, dm=False, owner=None, message_id=7):
+        msg = self.message(uid, dm).model_copy(update={"message_id": message_id})
+        fields = dict(action=action, session=11, phase=phase, target=target)
+        call = PrivateGameCall(tg_id=owner or uid, **fields) if dm else GameCall(**fields)
+        query = CallbackQuery(id="1", from_user=msg.from_user, message=msg,
+                              chat_instance="1", data=call.pack()).as_(self.bot)
+        with patch.object(CallbackQuery, "answer", new_callable=AsyncMock) as answer:
+            await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot)
+            return answer.await_args.args[0]
+
+    async def test_group_and_dm_flow(self):
+        await self.command(1, "mafia")
+        self.bot.pin_chat_message.assert_awaited_once_with(chat_id=-20, message_id=7, disable_notification=True)
+        self.assertEqual(self.row["thread_id"], 12)
+        url = self.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url
+        await self.command(9, "start", "join_11_fake", True)
+        self.assertFalse(self.row["state"]["players"])
+        await asyncio.gather(*(self.command(i, "start", url.split("=")[1], True)
+                               for i in range(1, 5)))
+        self.assertEqual(len(self.row["state"]["players"]), 4)
+        self.assertIn("Роли при старте", self.bot.edit_message_text.await_args.args[0])
+        self.assertIn("🩺 Доктор", self.bot.edit_message_text.await_args.args[0])
+        self.assertIn("создатель", await self.click(2, "start", 0))
+        await self.click(1, "start", 0)
+        self.bot.unpin_chat_message.assert_awaited_once_with(chat_id=-20, message_id=7)
+        self.bot.edit_message_text.reset_mock()
+        self.assertEqual(self.row["state"]["status"], "night")
+        self.assertIn("после завершения", await self.history_click())
+        start = next(c.args[1] for c in self.bot.send_message.await_args_list if "Ночь 1 · Начало" in c.args[1])
+        self.assertIn("Живы · 4", start)
+        self.assertIn("Выбыли · 0", start)
+        self.assertIn("Мирный житель × 2", start)
+        self.assertIn("другому", await self.click(1, "vote", 1, 4, True, owner=2))
+        self.assertIn("Ход принят", await self.click(1, "vote", 1, 4, True))
+        self.bot.edit_message_text.assert_not_awaited()
+        confirmation = self.bot.send_message.await_args_list[-2]
+        self.assertEqual(confirmation.args[0], 1)
+        self.assertIn("Ход принят", confirmation.args[1])
+        self.assertIn("Цель мафии — <b>&lt;4&gt;</b>", confirmation.args[1])
+        edited = self.bot.edit_message_reply_markup.await_args.kwargs
+        self.assertEqual((edited["chat_id"], edited["message_id"]), (1, 7))
+        buttons = edited["reply_markup"].inline_keyboard
+        self.assertEqual([row[0].text for row in buttons], ["🚪 Выйти из партии"])
+        self.assertIn("уже принят", await self.click(1, "selected", 1, dm=True))
+        self.assertIn("отменить", await self.click(1, "vote", 1, 3, True))
+        notice = self.bot.send_message.await_args
+        self.assertEqual(notice.args[0], -20)
+        self.assertEqual(notice.args[1], "🕶 Мафия сходила.")
+        with patch("app.service.games.now", return_value=1100):
+            await GamesService(self.bot).remind(11)
+            await GamesService(self.bot).remind(11)
+        reminders = [c.args[0] for c in self.bot.send_message.await_args_list if "До конца ночи" in c.args[1]]
+        self.assertEqual(reminders, [2])
+        with patch.object(client, "game_sessions", return_value=[await client.game_session(11)]):
+            await self.command(1, "mygames", dm=True)
+        card = self.bot.send_message.await_args
+        self.assertIn("Ход принят", card.args[1])
+        self.assertEqual(len(card.kwargs["reply_markup"].inline_keyboard), 1)
+        await self.click(2, "vote", 1, 1, True)
+        self.bot.edit_message_text.assert_not_awaited()
+        self.assertIsNone(self.bot.edit_message_reply_markup.await_args.kwargs["reply_markup"])
+        self.assertTrue(any(c.args[0] == 2 and "Проверка — <b>&lt;1&gt;</b>" in c.args[1]
+                            for c in self.bot.send_message.await_args_list))
+        end = next(c.args[1] for c in self.bot.send_message.await_args_list if "Ночь 1 · Завершена" in c.args[1])
+        self.assertIn("Живы · 3</b>\n1. &lt;1&gt;\n2. &lt;2&gt;", end)
+        self.assertIn("Мирный житель × 1 · 🕶 Мафия × 1", end)
+        self.assertIn("Выбыли · 1</b>\n1. &lt;4&gt;", end)
+        self.assertIn("Мирный житель × 1", end)
+        self.assertNotIn("&lt;1&gt; — 🕶", end)
+        self.assertEqual(self.bot.send_message.await_args.args[0], 4)
+        self.assertIn("Последние слова", self.bot.send_message.await_args.args[1])
+        self.assertEqual(self.row["state"]["status"], "discussion")
+        self.assertIn("устарело", await self.click(1, "vote", 2, 1))
+        discussion = self.bot.send_message.await_args_list[-2]
+        self.assertIn("Обсуждение", discussion.args[1])
+        self.assertIsNone(discussion.kwargs["reply_markup"])
+        self.assertIn("устарела", await self.click(1, "vote", 1, 2, True))
+        checks = [c.args[0] for c in self.bot.send_message.await_args_list if "Проверка ·" in c.args[1]]
+        self.assertEqual(checks, [2])
+        service = GamesService(self.bot)
+        with patch.object(games, "now", return_value=1060):
+            await service.change(11, service.logic.expire(11))
+        self.assertEqual(self.row["state"]["status"], "day")
+        self.assertIn("Голосование открыто", self.bot.send_message.await_args.args[1])
+        keyboard = self.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(keyboard[-1][0].text, "🤚 Не голосовать")
+        self.assertEqual(GameCall.unpack(keyboard[-1][0].callback_data).target, 0)
+        self.assertNotIn("Завершить", str(keyboard))
+        self.assertIn("устарело", await self.click(1, "vote", 3, 1, message_id=6))
+        self.assertFalse(self.row["state"]["votes"])
+        self.bot.edit_message_reply_markup.assert_awaited_with(chat_id=-20, message_id=6)
+        self.assertIn("воздержались", await self.click(1, "vote", 3, 0))
+        self.assertIn("Воздержались · 1", self.bot.edit_message_text.await_args.args[0])
+        self.assertIn("Ещё не голосовали</b>\n&lt;2&gt;, &lt;3&gt;", self.bot.edit_message_text.await_args.args[0])
+        self.assertIn("&lt;1&gt; воздержался", self.bot.send_message.await_args.args[1])
+        await self.click(1, "vote", 3, 1)
+        self.assertIn("Воздержались · 0", self.bot.edit_message_text.await_args.args[0])
+        self.assertIn("&lt;1&gt; — 1", self.bot.edit_message_text.await_args.args[0])
+        for uid in (2, 3):
+            await self.click(uid, "vote", 3, 1)
+        self.assertIn("&lt;2&gt; проголосовал за &lt;1&gt;", self.bot.send_message.await_args_list[-3].args[1])
+        self.assertIn("&lt;1&gt; изменил голос за &lt;1&gt;", self.bot.send_message.await_args_list[-4].args[1])
+        self.assertEqual(self.row["state"]["status"], "confirm")
+        confirmation = self.bot.send_message.await_args
+        self.assertIn("Исключить &lt;1&gt;?", confirmation.args[1])
+        buttons = confirmation.kwargs["reply_markup"].inline_keyboard[0]
+        self.assertEqual(len(confirmation.kwargs["reply_markup"].inline_keyboard), 1)
+        self.assertEqual([b.text for b in buttons], ["👍 Исключить", "👎 Оставить"])
+        self.assertIn("не можете", await self.click(1, "confirm", 4, 1))
+        await self.click(2, "confirm", 4, 0)
+        self.assertIn("👎 Оставить · 1", self.bot.edit_message_text.await_args.args[0])
+        await self.click(2, "confirm", 4, 1)
+        await self.click(3, "confirm", 4, 1)
+        self.assertEqual(self.row["state"]["status"], "finished")
+        self.assertNotIn(11, GamesService.deadlines)
+        results = self.bot.send_message.await_args_list[-2].args[1]
+        self.assertIn("👍 Исключить · 2", self.bot.edit_message_text.await_args.args[0])
+        self.assertEqual(self.bot.send_message.await_args_list[-2].kwargs["reply_markup"].inline_keyboard[0][0].text,
+                         "📖 Хроника")
+        await self.history_click()
+        page = self.bot.send_message.await_args.args[1]
+        self.assertIn("Хроника · Раунд 1", page)
+        self.assertIn("Комиссар · &lt;2&gt; → &lt;1&gt;", page)
+        self.assertIn("изменил голос", page)
+        self.bot.id = 99
+        reply = self.message(1, True).model_copy(update={
+            "from_user": User(id=99, first_name="Амон", is_bot=True), "message_id": 7,
+            "text": "🕯 Последние слова",
+        })
+        await self.private_text(1, "Прощайте <город>", reply)
+        await self.private_text(1, "Второе сообщение", reply)
+        self.assertNotIn((1, 7), GamesService.last_words)
+        self.assertTrue(any(c.args[0] == -20 and "Прощайте &lt;город&gt;" in c.args[1]
+                            for c in self.bot.send_message.await_args_list))
+        self.assertEqual(self.row["state"]["winner"], "town")
+        self.assertIn("Мирные победили!", results)
+        winners, others = results.split("Остальные игроки")
+        self.assertIn("Победители", winners)
+        self.assertIn("&lt;2&gt; — 🔎 Комиссар", winners)
+        self.assertIn("&lt;4&gt; — 🏘 Мирный житель · выбыл", winners)
+        self.assertIn("&lt;1&gt; — 🕶 Мафия", others)
+        for call in self.bot.send_message.await_args_list:
+            self.assertNotIn("№11", call.args[1])
+
+    async def history_click(self):
+        msg = self.message(1)
+        query = CallbackQuery(id="1", from_user=msg.from_user, message=msg,
+                              chat_instance="1", data=HistoryCall(session=11).pack()).as_(self.bot)
+        with patch.object(CallbackQuery, "answer", new_callable=AsyncMock) as answer:
+            await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot)
+            return answer.await_args.args[0] if answer.await_args.args else None
+
+    def test_lineup_and_history_pages(self):
+        self.assertIn("Ещё один игрок — 🔪 Маньяк", GamesText.lineup(8))
+        self.assertNotIn("Ещё один игрок", GamesText.lineup(15))
+        pages = GamesText.history_pages({"history": {"1": ["<игрок>" * 10] * 100, "2": ["Конец"]}})
+        self.assertTrue(all(len(page) <= 3500 for page in pages))
+        self.assertIn("Раунд 2", pages[-1])
+
+    async def test_mafia_chat_only_living_allies(self):
+        state = mafia.new(1, 1000)
+        for uid in range(1, 11):
+            mafia.join(state, uid, f"Игрок {uid}")
+        mafia.start(state, 1000)
+        state["title"] = "Группа"
+        state["players"]["3"]["alive"] = False
+        self.row = dict(id=11, version=1, chat_id=-20, thread_id=12, game="mafia", state=state)
+        with patch.object(client, "game_sessions", return_value=[await client.game_session(11)]):
+            await self.private_text(1, "Привет <друг>")
+            await self.private_text(3, "Я выбыл")
+            await self.private_text(4, "Я комиссар")
+        messages = self.bot.send_message.await_args_list
+        self.assertEqual([c.args[0] for c in messages], [2, 1])
+        self.assertIn("Привет &lt;друг&gt;", messages[0].args[1])
+        self.assertFalse(self.history)
+
+    async def test_chat_selects_one_party_by_card(self):
+        state = mafia.new(1, 1000)
+        for uid in range(1, 8):
+            mafia.join(state, uid, f"Игрок {uid}")
+        mafia.start(state, 1000)
+        state["title"] = "Группа"
+        self.row = dict(id=11, version=1, chat_id=-20, thread_id=12, game="mafia", state=state)
+        first = await client.game_session(11)
+        second = first.model_copy(update={"id": 12, "chat_id": -21}, deep=True)
+        self.bot.id = 99
+        with patch.object(client, "game_sessions", return_value=[first, second]):
+            await self.command(1, "mygames", dm=True)
+            markup = self.bot.send_message.await_args_list[0].kwargs["reply_markup"]
+            reply = self.message(1, True).model_copy(update={
+                "from_user": User(id=99, first_name="Амон", is_bot=True), "reply_markup": markup,
+            })
+            self.bot.send_message.reset_mock()
+            await self.private_text(1, "Без выбора")
+            self.bot.send_message.assert_not_awaited()
+            await self.private_text(1, "В первую партию", reply)
+            self.assertEqual([c.args[0] for c in self.bot.send_message.await_args_list], [2, 1])
+            self.bot.send_message.reset_mock()
+            first.state["phase"] += 1
+            await self.private_text(1, "Старый ответ", reply)
+            self.bot.send_message.assert_not_awaited()
+
+    async def test_role_buttons(self):
+        self.enterContext(patch.object(client, "game_sessions", return_value=[]))
+        await self.command(1, "roles")
+        markup = self.bot.send_message.await_args.kwargs["reply_markup"]
+        keys = [button.callback_data for row in markup.inline_keyboard for button in row]
+        self.assertEqual({RoleCall.unpack(key).role for key in keys}, set(ROLES))
+        msg = self.message(1)
+        for key in keys:
+            query = CallbackQuery(id="1", from_user=msg.from_user, message=msg,
+                                  chat_instance="1", data=key).as_(self.bot)
+            with patch.object(CallbackQuery, "answer", new_callable=AsyncMock) as answer:
+                await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot)
+                self.assertTrue(answer.await_args.kwargs["show_alert"])
+                team = "Мафия" if RoleCall.unpack(key).role in mafia.MAFIA_ROLES else "Мирный"
+                if RoleCall.unpack(key).role in ("clown", "maniac"):
+                    team = "Сам за себя"
+                self.assertIn(f"\n{team} ·", answer.await_args.args[0])
+                self.assertLessEqual(len(answer.await_args.args[0]), 200)
+
+    async def test_settings_editor_and_json(self):
+        await self.command(1, "mafia")
+        markup = self.bot.send_message.await_args.kwargs["reply_markup"]
+        button = markup.inline_keyboard[-1][0]
+        self.assertEqual(button.text, "⚙️ Настройки")
+        with patch.object(client, "game_sessions", side_effect=lambda: [GameSession.model_validate(self.row)]):
+            await self.command(1, "settings", '{"night_seconds": 90, "early_start": false}')
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 90)
+            self.assertFalse(self.row["state"]["config"]["early_start"])
+            self.bot.get_chat_member.return_value = Obj(status="member")
+            await self.command(2, "settings", '{"night_seconds": 60}')
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 90)
+            self.bot.get_chat_member.return_value = Obj(status="administrator")
+            await self.command(2, "settings", '{"night_seconds": 75}')
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 75)
+            await self.command(1, "settings")
+            markup = self.bot.send_message.await_args.kwargs["reply_markup"]
+            state = FSMContext(storage=MemoryStorage(), key=StorageKey(bot_id=99, chat_id=-20, user_id=1, thread_id=12))
+
+            async def press(action, key=""):
+                nonlocal markup
+                button = next(b for line in markup.inline_keyboard for b in line
+                              if (call := SettingsCall.unpack(b.callback_data)).action == action and call.key == key)
+                query = CallbackQuery(id="1", from_user=self.message(1).from_user, message=self.message(1),
+                                      chat_instance="1", data=button.callback_data).as_(self.bot)
+                with patch.object(CallbackQuery, "answer", new_callable=AsyncMock):
+                    await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot,
+                                                       state=state, raw_state=await state.get_state())
+                markup = self.bot.edit_message_text.await_args.kwargs["reply_markup"]
+
+            async def enter(text):
+                nonlocal markup
+                msg = self.message(1).model_copy(update={"text": text})
+                await games_router.propagate_event(update_type="message", event=msg, bot=self.bot,
+                                                   state=state, raw_state=await state.get_state())
+                markup = self.bot.edit_message_text.await_args.kwargs["reply_markup"]
+
+            await press("input", "night_seconds")
+            self.assertIn("Введите новое значение", self.bot.edit_message_text.await_args.args[0])
+            await enter("2000")
+            self.assertIsNotNone(await state.get_state())
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 75)
+            await enter("85")
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 85)
+            self.assertIsNone(await state.get_state())
+            await press("input", "night_seconds")
+            await press("default", "night_seconds")
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 120)
+            self.assertIsNone(await state.get_state())
+            await press("json")
+            await press("json_input")
+            await enter("{night_seconds: 85, day_seconds: 60}")
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 85)
+            await press("show")
+            await press("reset")
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 120)
+            self.assertFalse(self.row["state"]["config"]["early_start"])
+            await press("reset_all")
+            self.assertTrue(self.row["state"]["config"]["early_start"])
+            await self.command(1, "settings", '{"night_seconds": 80, "max_players": 2}')
+            self.assertEqual(self.row["state"]["config"]["night_seconds"], 120)
+
+    async def test_settings_input_is_scoped_to_user_and_topic(self):
+        from app.tg.handlers.base import base_router
+        from config import dp
+
+        self.bot.id = 99
+        if not dp.sub_routers:
+            dp.include_router(base_router)
+        await self.command(1, "mafia")
+        with patch.object(client, "game_sessions", side_effect=lambda: [GameSession.model_validate(self.row)]):
+            await self.command(1, "settings")
+            markup = self.bot.send_message.await_args.kwargs["reply_markup"]
+            button = next(b for line in markup.inline_keyboard for b in line
+                          if SettingsCall.unpack(b.callback_data).key == "night_seconds")
+            msg = self.message(1)
+            query = CallbackQuery(id="1", from_user=msg.from_user, message=msg,
+                                  chat_instance="1", data=button.callback_data)
+            with patch.object(CallbackQuery, "answer", new_callable=AsyncMock):
+                await dp.feed_update(self.bot, Update(update_id=1, callback_query=query))
+            for index, (uid, thread, value, expected) in enumerate(
+                [(2, 12, 45, 120), (1, 13, 65, 120), (1, 12, 83, 83), (1, 12, 91, 83)], 2
+            ):
+                msg = self.message(uid).model_copy(update={"message_thread_id": thread, "text": str(value)})
+                await dp.feed_update(self.bot, Update(update_id=index, message=msg))
+                self.assertEqual(self.row["state"]["config"]["night_seconds"], expected)
+
+    async def test_cancel_unpins_only_lobby(self):
+        await self.command(1, "mafia")
+        self.assertIn("устарела", await self.click(1, "cancel", 0))
+        self.assertEqual(self.row["state"]["status"], "lobby")
+        with patch.object(client, "game_sessions", return_value=[await client.game_session(11)]):
+            self.bot.get_chat_member.return_value = Obj(status="member")
+            await self.command(1, "endgame")
+            self.assertFalse(GamesService.end_requests)
+            self.bot.get_chat_member.return_value = Obj(status="administrator")
+            await self.command(1, "endgame")
+            self.assertEqual(self.bot.send_message.await_args_list[-2].args[0], 1)
+            self.assertIn("другому", await self.click(2, "end", 0, 1, True, owner=1))
+            await self.click(1, "end", 0, 0, True)
+            self.assertEqual(self.row["state"]["status"], "lobby")
+            self.assertIn("устарело", await self.click(1, "end", 0, 1, True))
+            await self.command(1, "endgame")
+            self.bot.get_chat_member.return_value = Obj(status="member")
+            self.assertIn("администратор", await self.click(1, "end", 0, 1, True))
+            self.assertEqual(self.row["state"]["status"], "lobby")
+            self.bot.get_chat_member.return_value = Obj(status="creator")
+            await self.command(1, "endgame")
+            self.assertEqual(self.row["state"]["status"], "lobby")
+            await self.click(1, "end", 0, 1, True)
+        self.bot.unpin_chat_message.assert_awaited_once_with(chat_id=-20, message_id=7)
+        self.assertEqual(self.row["state"]["status"], "cancelled")
+
+    def test_restore_once(self):
+        for deadline, expected in [(990, 1070), (1050, 1130), (910, 1000)]:
+            s = mafia.new(1, 900)
+            s["deadline"] = deadline
+            games.restore(s, 920, 1000)
+            games.restore(s, 920, 1000)
+            self.assertEqual(s["deadline"], expected)
+        s = mafia.new(1, 1)
+        games.restore(s, 2, 86403)
+        self.assertEqual(s["status"], "cancelled")

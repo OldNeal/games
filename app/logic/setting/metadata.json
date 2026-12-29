@@ -1,0 +1,314 @@
+{
+  "groups": {
+    "timers": {
+      "name": "Таймеры",
+      "emodzi": "⏳"
+    },
+    "players": {
+      "name": "Участники",
+      "emodzi": "👥"
+    },
+    "roles": {
+      "name": "Роли",
+      "emodzi": "🎭"
+    },
+    "rules": {
+      "name": "Правила",
+      "emodzi": "⚖️"
+    }
+  },
+  "type_info": {
+    "mafia": {
+      "name": "Настройки партии",
+      "emodzi": "⚙️",
+      "description": "Правила, роли, таймеры и состав игроков в Мафии."
+    }
+  },
+  "types": {
+    "mafia": {
+      "lobby_seconds": {
+        "name": "Набор игроков, сек.",
+        "group": "timers",
+        "emodzi": "📣",
+        "description": "Время от открытия набора до старта или отмены.",
+        "default_value": 180,
+        "min_value": 15,
+        "max_value": 3600
+      },
+      "night_seconds": {
+        "name": "Ночные ходы, сек.",
+        "group": "timers",
+        "emodzi": "🌙",
+        "description": "Сколько времени есть на выбор цели в личке.",
+        "default_value": 120,
+        "min_value": 10,
+        "max_value": 1800
+      },
+      "discussion_seconds": {
+        "name": "Обсуждение, сек.",
+        "group": "timers",
+        "emodzi": "💬",
+        "description": "Пауза между концом ночи и голосованием.",
+        "default_value": 60,
+        "min_value": 1,
+        "max_value": 1800
+      },
+      "day_seconds": {
+        "name": "Первый тур, сек.",
+        "group": "timers",
+        "emodzi": "🗳",
+        "description": "Время на выбор кандидата для исключения.",
+        "default_value": 120,
+        "min_value": 10,
+        "max_value": 1800
+      },
+      "confirm_seconds": {
+        "name": "Второй тур, сек.",
+        "group": "timers",
+        "emodzi": "👍",
+        "description": "Время на решение, исключить кандидата или оставить.",
+        "default_value": 30,
+        "min_value": 5,
+        "max_value": 600
+      },
+      "reminder_seconds": {
+        "name": "Напомнить за, сек.",
+        "group": "timers",
+        "emodzi": "🔔",
+        "description": "За сколько секунд до конца фазы напомнить о ходе. 0 отключает напоминания.",
+        "default_value": 20,
+        "min_value": 0,
+        "max_value": 300,
+        "zero_label": "Выключено"
+      },
+      "farewell_seconds": {
+        "name": "Последние слова, сек.",
+        "group": "timers",
+        "emodzi": "🕯",
+        "description": "Время на ответ после выбывания. 0 отключает последние слова.",
+        "default_value": 30,
+        "min_value": 0,
+        "max_value": 300,
+        "zero_label": "Выключено"
+      },
+      "min_players": {
+        "name": "Игроков для старта",
+        "group": "players",
+        "emodzi": "🚦",
+        "description": "Сколько игроков нужно, чтобы начать партию.",
+        "default_value": 4,
+        "min_value": 4,
+        "max_value": 15
+      },
+      "max_players": {
+        "name": "Лимит игроков",
+        "group": "players",
+        "emodzi": "👥",
+        "description": "Сколько игроков могут вступить в партию.",
+        "default_value": 15,
+        "min_value": 4,
+        "max_value": 15
+      },
+      "mafia_percent": {
+        "name": "Доля мафии, %",
+        "group": "players",
+        "emodzi": "🕶",
+        "description": "Доля мафии в составе. Округление вниз, минимум один мафиози.",
+        "default_value": 30,
+        "min_value": 1,
+        "max_value": 49
+      },
+      "max_missed_nights": {
+        "name": "Пропуски ночных ходов",
+        "group": "players",
+        "emodzi": "🌙",
+        "description": "После скольких пропущенных подряд ночных ходов игрок выбывает. 0 отключает выбывание.",
+        "default_value": 2,
+        "min_value": 0,
+        "max_value": 20,
+        "zero_label": "Без лимита"
+      },
+      "max_missed_days": {
+        "name": "Пропуски голосований",
+        "group": "players",
+        "emodzi": "🗳",
+        "description": "После скольких пропущенных подряд дневных голосований игрок выбывает. 0 отключает выбывание.",
+        "default_value": 0,
+        "min_value": 0,
+        "max_value": 20,
+        "zero_label": "Без лимита"
+      },
+      "cop_from": {
+        "name": "Комиссар",
+        "group": "roles",
+        "emodzi": "🔎",
+        "description": "Сколько игроков нужно для появления роли. 0 отключает роль.",
+        "default_value": 4,
+        "min_value": 0,
+        "max_value": 15,
+        "zero_label": "Выключено"
+      },
+      "doctor_from": {
+        "name": "Доктор",
+        "group": "roles",
+        "emodzi": "🩺",
+        "description": "Сколько игроков нужно для появления роли. 0 отключает роль.",
+        "default_value": 5,
+        "min_value": 0,
+        "max_value": 15,
+        "zero_label": "Выключено"
+      },
+      "lover_from": {
+        "name": "Любовница",
+        "group": "roles",
+        "emodzi": "💋",
+        "description": "Сколько игроков нужно для появления роли. 0 отключает роль.",
+        "default_value": 5,
+        "min_value": 0,
+        "max_value": 15,
+        "zero_label": "Выключено"
+      },
+      "don_from": {
+        "name": "Дон",
+        "group": "roles",
+        "emodzi": "🎩",
+        "description": "Сколько игроков нужно для появления роли. 0 отключает роль. Для Дона нужны хотя бы два мафиози.",
+        "default_value": 7,
+        "min_value": 0,
+        "max_value": 15,
+        "zero_label": "Выключено"
+      },
+      "clown_from": {
+        "name": "Клоун",
+        "group": "roles",
+        "emodzi": "🤡",
+        "description": "Сколько игроков нужно для появления роли. 0 отключает роль.",
+        "default_value": 6,
+        "min_value": 0,
+        "max_value": 15,
+        "zero_label": "Выключено"
+      },
+      "kamikaze_from": {
+        "name": "Камикадзе",
+        "group": "roles",
+        "emodzi": "💥",
+        "description": "Сколько игроков нужно для появления роли. 0 отключает роль.",
+        "default_value": 8,
+        "min_value": 0,
+        "max_value": 15,
+        "zero_label": "Выключено"
+      },
+      "maniac_from": {
+        "name": "Маньяк",
+        "group": "roles",
+        "emodzi": "🔪",
+        "description": "Сколько игроков нужно для появления роли. 0 отключает роль.",
+        "default_value": 9,
+        "min_value": 0,
+        "max_value": 15,
+        "zero_label": "Выключено"
+      },
+      "auto_start": {
+        "name": "Старт по таймеру",
+        "group": "rules",
+        "emodzi": "⏳",
+        "description": "Когда набор закончится, игра начнётся, если игроков достаточно.",
+        "default_value": true
+      },
+      "early_start": {
+        "name": "Старт по кнопке",
+        "group": "rules",
+        "emodzi": "▶️",
+        "description": "Создатель может начать игру до конца набора, если игроков достаточно.",
+        "default_value": true
+      },
+      "early_resolution": {
+        "name": "Не ждать таймер",
+        "group": "rules",
+        "emodzi": "⏩",
+        "description": "Фаза закончится, как только все сделают ход или проголосуют.",
+        "default_value": true
+      },
+      "allow_leave": {
+        "name": "Выход во время игры",
+        "group": "rules",
+        "emodzi": "🚪",
+        "description": "Игроки могут выйти из начавшейся партии через личку.",
+        "default_value": true
+      },
+      "reveal_roles": {
+        "name": "Показывать роли выбывших",
+        "group": "rules",
+        "emodzi": "🎭",
+        "description": "При выбывании бот назовёт роль игрока в группе.",
+        "default_value": true
+      },
+      "know_allies": {
+        "name": "Сообщники и чат мафии",
+        "group": "rules",
+        "emodzi": "🤝",
+        "description": "Мафиози видят имена союзников и могут писать им через Амона.",
+        "default_value": true
+      },
+      "allow_mafia_allies": {
+        "name": "Атака на сообщников",
+        "group": "rules",
+        "emodzi": "🎯",
+        "description": "Мафиози могут выбрать союзника целью нападения.",
+        "default_value": false
+      },
+      "cop_exact_role": {
+        "name": "Точная проверка",
+        "group": "rules",
+        "emodzi": "🔎",
+        "description": "Комиссар узнаёт роль игрока. Если выключено, узнаёт только сторону.",
+        "default_value": true
+      },
+      "mafia_wins_at_parity": {
+        "name": "Победа мафии при равном счёте",
+        "group": "rules",
+        "emodzi": "⚖️",
+        "description": "Мафия побеждает, когда её участников столько же, сколько остальных живых игроков.",
+        "default_value": true
+      },
+      "random_tiebreak": {
+        "name": "Случайный выбор при ничьей",
+        "group": "rules",
+        "emodzi": "🎲",
+        "description": "При равенстве голосов бот выберет одного из лидеров первого тура или голосования мафии.",
+        "default_value": false
+      },
+      "allow_day_self": {
+        "name": "Голос за себя",
+        "group": "rules",
+        "emodzi": "🙋",
+        "description": "Днём можно голосовать за себя. Клоуну это запрещено.",
+        "default_value": true
+      },
+      "allow_doctor_self": {
+        "name": "Самолечение доктора",
+        "group": "rules",
+        "emodzi": "🩺",
+        "description": "Доктор может вылечить себя один раз за партию.",
+        "default_value": true
+      },
+      "allow_repeat_heal": {
+        "name": "Лечение подряд",
+        "group": "rules",
+        "emodzi": "🔁",
+        "description": "Доктор может лечить одного игрока две ночи подряд.",
+        "default_value": false
+      },
+      "bum_from": {
+        "name": "Бомж",
+        "group": "roles",
+        "emodzi": "👁",
+        "description": "Сколько игроков нужно для появления роли. 0 отключает роль.",
+        "default_value": 11,
+        "min_value": 0,
+        "max_value": 15,
+        "zero_label": "Выключено"
+      }
+    }
+  }
+}
