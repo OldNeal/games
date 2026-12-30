@@ -93,6 +93,7 @@ class MafiaTests(unittest.TestCase):
 
     def test_automatic_start_after_creator_leaves(self):
         state = mafia.new(1, 100)
+        mafia.configure(state, {"auto_start": True}, 100)
         for uid in range(1, 6):
             mafia.join(state, uid, str(uid))
         mafia.leave(state, 1, 120)
@@ -350,6 +351,20 @@ class MafiaTests(unittest.TestCase):
             "🔎 Проверка · Игрок 1 — мирный житель.",
             "🔎 Проверка · Игрок 1 — дон.",
         ])
+
+    def test_mute_settings_for_blocked_and_eliminated_players(self):
+        state = game()
+        state.update(status="discussion", day_blocked=2)
+        state["players"]["3"]["alive"] = False
+        self.assertIsNone(mafia.mute_reason(state, 2))
+        self.assertIsNone(mafia.mute_reason(state, 3))
+        state["config"].update(mute_blocked=True, mute_dead=True)
+        self.assertIsNone(mafia.mute_reason(state, 1))
+        self.assertEqual(mafia.mute_reason(state, 2), "blocked")
+        self.assertEqual(mafia.mute_reason(state, 3), "dead")
+        mafia.cancel(state)
+        self.assertIsNone(mafia.mute_reason(state, 2))
+        self.assertIsNone(mafia.mute_reason(state, 3))
 
     def test_new_party_uses_updated_role_settings(self):
         inherited = {"guard_from": 8, "lover_from": 11, "bum_from": 5, "night_seconds": 75}

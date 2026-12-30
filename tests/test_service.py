@@ -11,6 +11,7 @@ from app.logic import mafia, games
 from app.core import client
 from app.core.schemas import GameSession
 from app.service.games import GamesService
+from app.service.mutes import MafiaMutes
 from app.tg.handlers.games import games_router
 from app.tg.callback.games import GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
 from app.tg.text.games import GamesText
@@ -23,6 +24,7 @@ from datetime import datetime, timezone
 
 class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.object(GamesService, "mutes", MafiaMutes()))
         GamesService.ready.set()
         GamesService.deadlines.clear()
         GamesService.reminders.clear()
@@ -81,6 +83,45 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(CallbackQuery, "answer", new_callable=AsyncMock) as answer:
             await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot)
             return answer.await_args.args[0]
+
+    async def test_mute_only_after_message_in_game_topic(self):
+        self.enterContext(patch("app.service.mutes.now", return_value=1000))
+        await self.command(1, "mafia")
+        with patch.object(client, "game_sessions", return_value=[await client.game_session(11)]):
+            await self.command(1, "settings", '{"mute_night": true, "mute_seconds": 90}')
+        invite = "join_11_" + self.row["state"]["invite"]
+        for uid in range(1, 5):
+            await self.command(uid, "start", invite, True)
+        await self.click(1, "start", 0)
+        self.bot.get_chat_member.return_value = Obj(status="member")
+
+        async def send(uid, thread):
+            msg = self.message(uid).model_copy(update={"message_thread_id": thread, "text": "Привет"})
+            await games_router.propagate_event(update_type="message", event=msg, bot=self.bot)
+
+        await send(2, 13)
+        await send(9, 12)
+        self.bot.get_chat_member.assert_not_awaited()
+        self.bot.get_chat_member.return_value = Obj(status="restricted")
+        await send(3, 12)
+        self.bot.get_chat_member.return_value = Obj(status="member")
+        self.bot.restrict_chat_member.assert_not_awaited()
+        await send(2, 12)
+        await send(2, 12)
+        self.bot.restrict_chat_member.assert_awaited_once()
+        mute = self.bot.restrict_chat_member.await_args.kwargs
+        self.assertEqual((mute["chat_id"], mute["user_id"], mute["until_date"]), (-20, 2, 1090))
+        self.assertFalse(mute["permissions"].can_send_messages)
+        self.bot.get_chat_member.return_value = Obj(
+            status="restricted", can_send_messages=False, until_date=datetime.fromtimestamp(1090, timezone.utc),
+        )
+        await self.click(1, "vote", 1, 4, True)
+        await self.click(2, "vote", 1, 1, True)
+        self.assertEqual(self.row["state"]["status"], "discussion")
+        self.assertEqual(self.bot.restrict_chat_member.await_count, 2)
+        self.assertTrue(self.bot.restrict_chat_member.await_args.kwargs["permissions"].can_send_messages)
+        await send(2, 12)
+        self.assertEqual(self.bot.restrict_chat_member.await_count, 2)
 
     async def test_bunker_party(self):
         await self.command(1, "bunker")
@@ -212,7 +253,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_message_text.reset_mock()
         self.assertEqual(self.row["state"]["status"], "night")
         self.assertIn("после завершения", await self.history_click())
-        start = next(c.args[1] for c in self.bot.send_message.await_args_list if "Ночь 1 · Начало" in c.args[1])
+        night = next(c for c in self.bot.send_message.await_args_list if "Ночь 1 · Начало" in c.args[1])
+        private_url = "https://t.me/test_bot"
+        self.assertEqual(night.kwargs["reply_markup"].inline_keyboard[0][0].url, private_url)
+        start = night.args[1]
         self.assertIn("Живы · 4", start)
         self.assertIn("Выбыли · 0", start)
         self.assertIn("Мирный житель × 2", start)
@@ -259,7 +303,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("устарело", await self.click(1, "vote", 2, 1))
         discussion = self.bot.send_message.await_args_list[-2]
         self.assertIn("Обсуждение", discussion.args[1])
-        self.assertIsNone(discussion.kwargs["reply_markup"])
+        self.assertEqual(discussion.kwargs["reply_markup"].inline_keyboard[0][0].url, private_url)
         self.assertIn("устарела", await self.click(1, "vote", 1, 2, True))
         checks = [c.args[0] for c in self.bot.send_message.await_args_list if "Проверка ·" in c.args[1]]
         self.assertEqual(checks, [2])
@@ -269,8 +313,9 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row["state"]["status"], "day")
         self.assertIn("Голосование открыто", self.bot.send_message.await_args.args[1])
         keyboard = self.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard
-        self.assertEqual(keyboard[-1][0].text, "🤚 Не голосовать")
-        self.assertEqual(GameCall.unpack(keyboard[-1][0].callback_data).target, 0)
+        self.assertEqual(keyboard[-1][0].url, private_url)
+        self.assertEqual(keyboard[-2][0].text, "🤚 Не голосовать")
+        self.assertEqual(GameCall.unpack(keyboard[-2][0].callback_data).target, 0)
         self.assertNotIn("Завершить", str(keyboard))
         self.assertIn("устарело", await self.click(1, "vote", 3, 1, message_id=6))
         self.assertFalse(self.row["state"]["votes"])
@@ -290,7 +335,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         confirmation = self.bot.send_message.await_args
         self.assertIn("Исключить &lt;1&gt;?", confirmation.args[1])
         buttons = confirmation.kwargs["reply_markup"].inline_keyboard[0]
-        self.assertEqual(len(confirmation.kwargs["reply_markup"].inline_keyboard), 1)
+        self.assertEqual(confirmation.kwargs["reply_markup"].inline_keyboard[1][0].url, private_url)
         self.assertEqual([b.text for b in buttons], ["👍 Исключить", "👎 Оставить"])
         self.assertIn("не можете", await self.click(1, "confirm", 4, 1))
         await self.click(2, "confirm", 4, 0)

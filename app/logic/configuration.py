@@ -25,7 +25,10 @@ def new_party_config(inherited):
 
 
 def config(state):
-    return state.get("config", DEFAULTS)
+    rules = state.get("config", DEFAULTS)
+    if state.get("status") == "lobby" and not DEFAULTS.keys() <= rules.keys():
+        return new_party_config(rules)
+    return rules
 
 
 def updated(current, changes):

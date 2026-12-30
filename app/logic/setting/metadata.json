@@ -16,6 +16,10 @@
       "name": "Правила",
       "emodzi": "⚖️"
     },
+    "mutes": {
+      "name": "Муты",
+      "emodzi": "🔇"
+    },
     "categories": {
       "name": "Характеристики",
       "emodzi": "🗂"
@@ -99,7 +103,7 @@
         "group": "timers",
         "emodzi": "🕯",
         "description": "Время на ответ после выбывания. 0 отключает последние слова.",
-        "default_value": 30,
+        "default_value": 150,
         "min_value": 0,
         "max_value": 300,
         "zero_label": "Выключено"
@@ -226,7 +230,7 @@
         "group": "rules",
         "emodzi": "⏳",
         "description": "Когда набор закончится, игра начнётся, если игроков достаточно.",
-        "default_value": true
+        "default_value": false
       },
       "early_start": {
         "name": "Старт по кнопке",
@@ -311,6 +315,57 @@
         "emodzi": "🔁",
         "description": "Доктор может лечить одного игрока две ночи подряд.",
         "default_value": false
+      },
+      "mute_night": {
+        "name": "Ночью",
+        "group": "mutes",
+        "emodzi": "🌙",
+        "description": "Мутить живых игроков за сообщения ночью.",
+        "default_value": false
+      },
+      "mute_discussion": {
+        "name": "Обсуждение",
+        "group": "mutes",
+        "emodzi": "💬",
+        "description": "Мутить живых игроков за сообщения во время обсуждения.",
+        "default_value": false
+      },
+      "mute_day": {
+        "name": "Первый тур",
+        "group": "mutes",
+        "emodzi": "🗳",
+        "description": "Мутить живых игроков за сообщения в первом туре голосования.",
+        "default_value": false
+      },
+      "mute_confirm": {
+        "name": "Второй тур",
+        "group": "mutes",
+        "emodzi": "👍",
+        "description": "Мутить живых игроков за сообщения во втором туре голосования.",
+        "default_value": false
+      },
+      "mute_blocked": {
+        "name": "Блокировка",
+        "group": "mutes",
+        "emodzi": "💋",
+        "description": "Мутить игрока, отвлечённого Любовницей, до следующей ночи.",
+        "default_value": false
+      },
+      "mute_dead": {
+        "name": "Выбывшие",
+        "group": "mutes",
+        "emodzi": "💀",
+        "description": "Мутить выбывших игроков за сообщения до конца партии.",
+        "default_value": false
+      },
+      "mute_seconds": {
+        "name": "Срок мута, сек.",
+        "group": "mutes",
+        "emodzi": "⏳",
+        "description": "Максимальное время ограничения на отправку сообщений в супергруппе.",
+        "default_value": 5,
+        "min_value": 5,
+        "max_value": 3600
       },
       "bum_from": {
         "name": "Бомж",

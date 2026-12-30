@@ -1,3 +1,5 @@
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from app.logic import bunker_config, configuration
 from app.logic.bunker_content import CATEGORIES, SPECIALS
 from app.role_metadata import ROLES
@@ -6,6 +8,12 @@ from app.tg.callback.games import GameCall, HistoryCall, PrivateGameCall, RoleCa
 
 
 class GamesIKB(BotIKB):
+    @staticmethod
+    def private_chat(username, markup=None):
+        rows = markup.inline_keyboard if markup else []
+        button = InlineKeyboardButton(text="💬 Открыть личку Амона", url=f"https://t.me/{username}")
+        return InlineKeyboardMarkup(inline_keyboard=[*rows, [button]])
+
     def settings(self, row, group, screen="show", key=""):
         settings = bunker_config if row.game == "bunker" else configuration
         groups = settings.GROUPS

@@ -6,7 +6,7 @@ from aiogram.types import CallbackQuery, Message
 
 from app.service.games import GamesService
 from app.tg.callback.games import GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
-from app.tg.middlewares import BotLogMiddleware, ExceptionMiddleware, ServiceMiddleware
+from app.tg.middlewares import BotLogMiddleware, ExceptionMiddleware, MafiaMuteMiddleware, ServiceMiddleware
 from config import cmds
 
 
@@ -15,6 +15,7 @@ class SettingsInput(StatesGroup):
 
 
 games_router = Router(name="games")
+games_router.message.outer_middleware(MafiaMuteMiddleware(GamesService))
 for observer in (games_router.message, games_router.callback_query):
     observer.middleware(BotLogMiddleware())
     observer.middleware(ExceptionMiddleware())

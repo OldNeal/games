@@ -23,6 +23,20 @@ class ServiceMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+class MafiaMuteMiddleware(BaseMiddleware):
+    def __init__(self, service):
+        self.service = service
+
+    async def __call__(self, handler, event, data):
+        if event.chat.type == "supergroup" and event.content_type in {
+            "text", "photo", "video", "animation", "sticker", "audio", "voice",
+            "video_note", "document", "poll", "dice", "contact", "location", "venue",
+        }:
+            service = self.service(bot=event.bot, user=event.from_user, message=event)
+            await service.mutes.on_message(service)
+        return await handler(event, data)
+
+
 class BotLogMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         if isinstance(event, CallbackQuery):

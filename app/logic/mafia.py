@@ -141,6 +141,19 @@ def _start(s, now):
     _advance(s, now)
 
 
+def mute_reason(s, uid):
+    status = s["status"]
+    player = s["players"].get(str(uid))
+    if not player or status not in ("night", "discussion", "day", "confirm"):
+        return None
+    rules = config(s)
+    if not player["alive"]:
+        return "dead" if rules.get("mute_dead") else None
+    if s.get("day_blocked") == uid and rules.get("mute_blocked"):
+        return "blocked"
+    return status if rules.get(f"mute_{status}") else None
+
+
 def allies(s, uid) -> list[int]:
     if not config(s)["know_allies"] or s["players"].get(str(uid), {}).get("role") not in MAFIA_ROLES:
         return []

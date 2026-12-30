@@ -12,6 +12,7 @@ from app.logic import bunker, mafia
 from app.logic.configuration import config
 from app.logic.games import CONFIGS, END, GamesLogic, now
 from app.service.base import BaseService
+from app.service.mutes import MafiaMutes
 from app.tg.buttons.games import GamesIKB
 from app.tg.callback.games import PrivateGameCall
 from app.tg.deep.games import JoinDeep
@@ -24,6 +25,7 @@ class GamesService(BaseService):
     ikb_class = GamesIKB
     text_class = GamesText
     locks = WeakValueDictionary()
+    mutes = MafiaMutes()
     deadlines = {}
     reminders = {}
     reminder_times = {}
@@ -316,6 +318,7 @@ class GamesService(BaseService):
 
     @classmethod
     def schedule(cls, row):
+        cls.mutes.track(row)
         if row.state["status"] in END:
             cls.deadlines.pop(row.id, None)
             cls.reminders.pop(row.id, None)
@@ -365,6 +368,7 @@ class GamesService(BaseService):
             row, before = await operation
             self.schedule(row)
             if before is not None:
+                await self.mutes.release(self.bot, row)
                 if private_vote is not None and row.game == "mafia":
                     await self.confirm_night(row, private_vote)
                 elif private_vote is not None:
@@ -452,7 +456,8 @@ class GamesService(BaseService):
             url = await create_start_link(self.bot, "mygames")
             markup = self.IKB.controls(row, private_url=url)
         else:
-            markup = self.IKB.controls(row, targets=targets)
+            controls = self.IKB.controls(row, targets=targets)
+            markup = self.IKB.private_chat((await self.bot.me()).username, controls)
         message = state.get("board_message")
         if not closed and state.get("board_phase") != state["phase"]:
             message = None
@@ -545,7 +550,8 @@ class GamesService(BaseService):
                 text = self.text.night_summary(state, duration)
             else:
                 text = self.text.phase(status, duration)
-            await self.group(row, AnswerBody(text=text))
+            markup = self.IKB.private_chat((await self.bot.me()).username)
+            await self.group(row, AnswerBody(text=text, reply_markup=markup))
             if status == "night":
                 await asyncio.gather(*(self.card(row, uid) for uid in row.players
                                        if before == "lobby" or restored or mafia.targets(state, uid)))
