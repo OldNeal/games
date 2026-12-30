@@ -155,7 +155,13 @@ class GamesService(BaseService):
         await self.answer([AnswerBody(text=self.text.roles, reply_markup=self.IKB.roles())])
 
     async def role(self, role):
-        if role == "list":
+        if role == "wiki_menu" or role in self.text.wiki:
+            await self.callback.answer()
+            text = self.text.menu if role == "wiki_menu" else self.text.wiki[role]
+            markup = self.IKB.menu() if role == "wiki_menu" else self.IKB.wiki(role)
+            await self.answer([AnswerBody(text=text, reply_markup=markup, edit_message=True)],
+                              chat_id=self.chat.id, message_id=self.message.message_id)
+        elif role == "list":
             await self.callback.answer()
             await self.roles()
         else:

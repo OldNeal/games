@@ -64,8 +64,21 @@ class GamesIKB(BotIKB):
         return self.builder.as_markup()
 
     def menu(self):
+        self.builder.button(text="📚 Справка", callback_data=RoleCall(role="wiki"))
         self.builder.button(text="🎭 Роли", callback_data=RoleCall(role="list"))
-        return self.builder.as_markup()
+        return self.builder.adjust(1).as_markup()
+
+    def wiki(self, page):
+        if page != "wiki_mafia":
+            self.builder.button(text="🎭 Мафия", callback_data=RoleCall(role="wiki_mafia"))
+        if page != "wiki_bunker":
+            self.builder.button(text="🛡 Бункер", callback_data=RoleCall(role="wiki_bunker"))
+        if page == "wiki_mafia":
+            self.builder.button(text="🎭 Роли Мафии", callback_data=RoleCall(role="list"))
+        if page != "wiki":
+            self.builder.button(text="↩️ К справке", callback_data=RoleCall(role="wiki"))
+        self.builder.button(text="🏠 Меню", callback_data=RoleCall(role="wiki_menu"))
+        return self.builder.adjust(1).as_markup()
 
     def roles(self):
         for role, item in ROLES.items():

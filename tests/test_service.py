@@ -131,6 +131,21 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(summaries), len(self.row["state"]["results"]))
             self.assertNotIn("→", summaries[0])
 
+    async def test_wiki_navigation(self):
+        await self.command(1, "games", dm=True)
+        menu = self.bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertIn("📚 Справка", [button.text for row in menu.inline_keyboard for button in row])
+        for page, title in (("wiki", "Справка по играм"), ("wiki_mafia", "Мафия"),
+                            ("wiki_bunker", "Бункер"), ("wiki_menu", "Привет")):
+            msg = self.message(1, True)
+            query = CallbackQuery(id="1", from_user=msg.from_user, message=msg,
+                                  chat_instance="1", data=RoleCall(role=page).pack()).as_(self.bot)
+            with patch.object(CallbackQuery, "answer", new_callable=AsyncMock) as answer:
+                await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot)
+                answer.assert_awaited_once()
+            self.assertIn(title, self.bot.edit_message_text.await_args.args[0])
+            self.assertIsNotNone(self.bot.edit_message_text.await_args.kwargs["reply_markup"])
+
     async def test_group_and_dm_flow(self):
         await self.command(1, "mafia")
         self.bot.pin_chat_message.assert_awaited_once_with(chat_id=-20, message_id=7, disable_notification=True)
