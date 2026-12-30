@@ -20,14 +20,22 @@ class Section(BaseModel):
 
 class Setting(Section):
     group: str
-    default_value: bool | int
+    default_value: bool | int | str
+    choices: dict[str, str] = Field(default_factory=dict)
     min_value: int | None = None
     max_value: int | None = None
     zero_label: str = ""
 
     @model_validator(mode="after")
     def check_range(self):
-        if isinstance(self.default_value, bool):
+        if isinstance(self.default_value, str):
+            if self.default_value not in self.choices or any(not key or not label for key, label in self.choices.items()):
+                raise ValueError(f"{self.name}: invalid choices or default")
+            if self.min_value is not None or self.max_value is not None or self.zero_label:
+                raise ValueError(f"{self.name}: unexpected numeric options")
+        elif self.choices:
+            raise ValueError(f"{self.name}: unexpected choices")
+        elif isinstance(self.default_value, bool):
             if self.min_value is not None or self.max_value is not None or self.zero_label:
                 raise ValueError(f"{self.name}: unexpected numeric options")
         elif (self.min_value is None or self.max_value is None
@@ -36,6 +44,8 @@ class Setting(Section):
         return self
 
     def display(self, value):
+        if isinstance(value, str):
+            return self.choices[value]
         if isinstance(value, bool):
             return "✅ Да" if value else "❌ Нет"
         if value == 0 and self.zero_label:

@@ -82,6 +82,55 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot)
             return answer.await_args.args[0]
 
+    async def test_bunker_party(self):
+        await self.command(1, "bunker")
+        self.assertEqual(self.row["game"], "bunker")
+        invite = "join_11_" + self.row["state"]["invite"]
+        with patch.object(client, "game_sessions", side_effect=lambda: [GameSession.model_validate(self.row)]):
+            await self.command(1, "settings", '{"rounds": 1, "specials": false, "secret_vote": true}')
+            self.assertEqual(self.row["state"]["config"]["rounds"], 1)
+            for uid in range(1, 5):
+                await self.command(uid, "start", invite, True)
+            await self.click(1, "start", 0)
+            state = self.row["state"]
+            self.assertEqual(state["status"], "reveal")
+            await self.command(1, "start", "mygames", True)
+            card = self.bot.send_message.await_args
+            self.assertEqual(card.args[0], 1)
+            button = card.kwargs["reply_markup"].inline_keyboard[0][0]
+            reveal = PrivateGameCall.unpack(button.callback_data)
+            await self.click(1, "reveal", reveal.phase, reveal.target, dm=True)
+            selected = self.row["state"]
+            profession = selected["players"]["1"]["profile"]["profession"]
+            self.assertIn("<b>&lt;1&gt;</b>\n🔒 Карточка закрыта", GamesText.board(selected, 10))
+            self.assertFalse(selected["events"])
+            service = GamesService(self.bot)
+            await service.change(11, service.logic.recover(11, 1000), restored=True)
+            self.assertEqual(self.row["state"]["pending"], selected["pending"])
+            for uid in range(2, 5):
+                await self.click(uid, "reveal", reveal.phase, reveal.target, dm=True)
+            self.assertIn(f"<b>&lt;1&gt;</b>\n{profession}", GamesText.board(self.row["state"], 10))
+            self.assertEqual(self.row["state"]["status"], "discussion")
+            for step in range(10):
+                state = self.row["state"]
+                if state["status"] == "finished":
+                    break
+                if step == 1:
+                    self.assertEqual(state["status"], "vote")
+                    await self.click(1, "vote", state["phase"], 2)
+                    self.assertFalse(self.row["state"]["votes"])
+                    await self.click(1, "vote", state["phase"], 2, dm=True)
+                    self.assertEqual(self.row["state"]["votes"], {"1": 2})
+                with patch.object(games, "now", return_value=state["deadline"]):
+                    await service.change(11, service.logic.expire(11))
+            self.assertEqual(self.row["state"]["status"], "finished")
+            self.assertNotIn(11, GamesService.deadlines)
+            self.assertEqual(len(self.row["state"]["survivors"]), 2)
+            summaries = [call.args[0] for call in self.bot.edit_message_text.await_args_list
+                         if "Голосование завершено" in call.args[0]]
+            self.assertEqual(len(summaries), len(self.row["state"]["results"]))
+            self.assertNotIn("→", summaries[0])
+
     async def test_group_and_dm_flow(self):
         await self.command(1, "mafia")
         self.bot.pin_chat_message.assert_awaited_once_with(chat_id=-20, message_id=7, disable_notification=True)

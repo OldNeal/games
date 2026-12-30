@@ -15,6 +15,14 @@
     "rules": {
       "name": "Правила",
       "emodzi": "⚖️"
+    },
+    "categories": {
+      "name": "Характеристики",
+      "emodzi": "🗂"
+    },
+    "specials": {
+      "name": "Особые действия",
+      "emodzi": "🃏"
     }
   },
   "type_info": {
@@ -22,6 +30,11 @@
       "name": "Настройки партии",
       "emodzi": "⚙️",
       "description": "Правила, роли, таймеры и состав игроков в Мафии."
+    },
+    "bunker": {
+      "name": "Настройки бункера",
+      "emodzi": "⚙️",
+      "description": "Настройки партии. Первый раунд всегда открывает профессию."
     }
   },
   "types": {
@@ -308,6 +321,297 @@
         "min_value": 0,
         "max_value": 15,
         "zero_label": "Выключено"
+      }
+    },
+    "bunker": {
+      "lobby_seconds": {
+        "name": "Набор игроков, сек.",
+        "group": "timers",
+        "emodzi": "📣",
+        "description": "Длительность этапа.",
+        "default_value": 180,
+        "min_value": 10,
+        "max_value": 3600
+      },
+      "reveal_seconds": {
+        "name": "Раскрытие, сек.",
+        "group": "timers",
+        "emodzi": "🗂",
+        "description": "Время на этап. При раскрытии по очереди время даётся каждому игроку.",
+        "default_value": 45,
+        "min_value": 10,
+        "max_value": 600
+      },
+      "discussion_seconds": {
+        "name": "Обсуждение, сек.",
+        "group": "timers",
+        "emodzi": "💬",
+        "description": "Длительность этапа.",
+        "default_value": 90,
+        "min_value": 10,
+        "max_value": 600
+      },
+      "vote_seconds": {
+        "name": "Голосование, сек.",
+        "group": "timers",
+        "emodzi": "🗳",
+        "description": "Длительность этапа.",
+        "default_value": 45,
+        "min_value": 10,
+        "max_value": 600
+      },
+      "defense_seconds": {
+        "name": "Защита, сек.",
+        "group": "timers",
+        "emodzi": "🛡",
+        "description": "Длительность этапа.",
+        "default_value": 30,
+        "min_value": 10,
+        "max_value": 600
+      },
+      "min_players": {
+        "name": "Игроков для старта",
+        "group": "players",
+        "emodzi": "🚦",
+        "description": "Сколько игроков нужно, чтобы начать партию.",
+        "default_value": 4,
+        "min_value": 4,
+        "max_value": 16
+      },
+      "max_players": {
+        "name": "Лимит игроков",
+        "group": "players",
+        "emodzi": "👥",
+        "description": "Сколько игроков могут вступить в партию.",
+        "default_value": 16,
+        "min_value": 4,
+        "max_value": 16
+      },
+      "auto_start": {
+        "name": "Старт по таймеру",
+        "group": "rules",
+        "emodzi": "⏳",
+        "description": "Когда набор закончится, игра начнётся, если игроков достаточно.",
+        "default_value": true
+      },
+      "early_start": {
+        "name": "Старт по кнопке",
+        "group": "rules",
+        "emodzi": "▶️",
+        "description": "Создатель может начать игру до конца набора, если игроков достаточно.",
+        "default_value": true
+      },
+      "allow_leave": {
+        "name": "Выход во время игры",
+        "group": "rules",
+        "emodzi": "🚪",
+        "description": "Игроки могут выйти из начавшейся партии через личку.",
+        "default_value": true
+      },
+      "reveal_mode": {
+        "name": "Раскрытие",
+        "group": "rules",
+        "emodzi": "🗂",
+        "description": "После профессии игроки открывают по одной характеристике за раунд.",
+        "default_value": "simultaneous",
+        "choices": {
+          "simultaneous": "Одновременно",
+          "turn": "По очереди",
+          "random": "Случайно",
+          "category": "Общая категория"
+        }
+      },
+      "disaster_mode": {
+        "name": "Катастрофы",
+        "group": "rules",
+        "emodzi": "🌋",
+        "description": "Какие сценарии могут выпасть в начале партии.",
+        "default_value": "mixed",
+        "choices": {
+          "realistic": "Реалистичные",
+          "fantasy": "Фантастические",
+          "mixed": "Смешанные"
+        }
+      },
+      "tone": {
+        "name": "Тон персонажей",
+        "group": "rules",
+        "emodzi": "🎭",
+        "description": "Какие характеристики получат игроки.",
+        "default_value": "mixed",
+        "choices": {
+          "serious": "Серьёзный",
+          "humor": "Юмористический",
+          "mixed": "Смешанный"
+        }
+      },
+      "secret_vote": {
+        "name": "Тайное голосование",
+        "group": "rules",
+        "emodzi": "🤫",
+        "description": "Скрыть выбор каждого игрока.",
+        "default_value": true
+      },
+      "change_vote": {
+        "name": "Смена голоса",
+        "group": "rules",
+        "emodzi": "🔄",
+        "description": "Разрешить менять выбор до конца голосования.",
+        "default_value": true
+      },
+      "exiles_vote": {
+        "name": "Голос изгнанных",
+        "group": "rules",
+        "emodzi": "👥",
+        "description": "Изгнанные вместе получают один голос.",
+        "default_value": false
+      },
+      "specials": {
+        "name": "Особые действия",
+        "group": "rules",
+        "emodzi": "🃏",
+        "description": "Каждый игрок получает одно действие для этапа обсуждения.",
+        "default_value": true
+      },
+      "final_test": {
+        "name": "Финальное испытание",
+        "group": "rules",
+        "emodzi": "🏁",
+        "description": "Выжившие проверяют, есть ли среди них специалист для последнего задания.",
+        "default_value": true
+      },
+      "category_skill": {
+        "name": "Навык",
+        "group": "categories",
+        "emodzi": "🛠",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
+      },
+      "category_health": {
+        "name": "Здоровье",
+        "group": "categories",
+        "emodzi": "🩺",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
+      },
+      "category_item": {
+        "name": "Предмет",
+        "group": "categories",
+        "emodzi": "🎒",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
+      },
+      "category_hobby": {
+        "name": "Увлечение",
+        "group": "categories",
+        "emodzi": "🎨",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
+      },
+      "category_habit": {
+        "name": "Привычка",
+        "group": "categories",
+        "emodzi": "☕",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
+      },
+      "category_history": {
+        "name": "Прошлое",
+        "group": "categories",
+        "emodzi": "📖",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
+      },
+      "category_secret": {
+        "name": "Тайна",
+        "group": "categories",
+        "emodzi": "🔐",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
+      },
+      "special_inspect": {
+        "name": "Разведка",
+        "group": "specials",
+        "emodzi": "🔍",
+        "description": "Откройте случайную скрытую характеристику другого игрока.",
+        "default_value": true
+      },
+      "special_swap": {
+        "name": "Обмен",
+        "group": "specials",
+        "emodzi": "🔄",
+        "description": "Обменяйтесь с другим игроком скрытыми характеристиками одной категории.",
+        "default_value": true
+      },
+      "special_reveal": {
+        "name": "Признание",
+        "group": "specials",
+        "emodzi": "📢",
+        "description": "Раскройте ещё одну свою случайную характеристику.",
+        "default_value": true
+      },
+      "special_shield": {
+        "name": "Защита",
+        "group": "specials",
+        "emodzi": "🛡",
+        "description": "Получите защиту от изгнания в текущем раунде.",
+        "default_value": true
+      },
+      "reminder_seconds": {
+        "name": "Напоминание, сек.",
+        "group": "timers",
+        "emodzi": "🔔",
+        "description": "За сколько секунд до конца этапа напомнить игрокам о ходе.",
+        "default_value": 10,
+        "min_value": 0,
+        "max_value": 300,
+        "zero_label": "Выключено"
+      },
+      "rounds": {
+        "name": "Число раундов",
+        "group": "players",
+        "emodzi": "🔢",
+        "description": "Число раундов раскрытия и обсуждения.",
+        "default_value": 5,
+        "min_value": 1,
+        "max_value": 5
+      },
+      "capacity_percent": {
+        "name": "Вместимость, %",
+        "group": "players",
+        "emodzi": "🚪",
+        "description": "Доля участников, которым хватит места в убежище.",
+        "default_value": 50,
+        "min_value": 25,
+        "max_value": 75
+      },
+      "progressive_shelter": {
+        "name": "Постепенное раскрытие убежища",
+        "group": "rules",
+        "emodzi": "🏠",
+        "description": "Открывать сведения об убежище по раундам.",
+        "default_value": true
+      },
+      "auto_reveal": {
+        "name": "Автоматическое раскрытие",
+        "group": "rules",
+        "emodzi": "⏳",
+        "description": "При пропуске хода открыть характеристику автоматически.",
+        "default_value": true
+      },
+      "category_biology": {
+        "name": "Биология",
+        "group": "categories",
+        "emodzi": "🧬",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
+      },
+      "category_phobia": {
+        "name": "Фобия",
+        "group": "categories",
+        "emodzi": "😨",
+        "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
+        "default_value": true
       }
     }
   }

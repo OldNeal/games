@@ -2,9 +2,10 @@ import json
 from collections import Counter
 from html import escape
 
-from app.logic import mafia
-from app.logic.configuration import DEFAULTS, GROUPS, TYPE_INFO, config
+from app.logic import bunker_config, configuration, mafia
+from app.logic.configuration import DEFAULTS, config
 from app.role_metadata import ROLE_METADATA, ROLES
+from app.tg.text import bunker
 
 
 class GamesText:
@@ -13,10 +14,13 @@ class GamesText:
         "🎭 <b>Мафия</b>\n"
         "Ночью мафия нападает, доктор спасает, а комиссар ищет преступников. "
         "Днём все игроки обсуждают подозрения и голосуют.\n\n"
-        "📣 /mafia — собрать игроков в группе\n"
+        "🛡 <b>Бункер</b>\n"
+        "Мест в убежище хватит лишь на часть группы. Раскрывайте характеристики, "
+        "обсуждайте, кто поможет выжить, и голосуйте за изгнание.\n\n"
+        "📣 /mafia или /bunker — собрать игроков в группе\n"
         "⚙️ /settings — настроить партию во время набора\n"
         "🎭 /roles — узнать способности ролей\n"
-        "🎴 /mygames — посмотреть роль и сделать ход в личке\n"
+        "🎴 /mygames — открыть карточку и сделать ход в личке\n"
         "🚪 /leave — выбрать партию, из которой хотите выйти"
     )
 
@@ -24,17 +28,27 @@ class GamesText:
 
     @staticmethod
     def settings(state, group, screen="show", key=""):
-        title, items = GROUPS[group]
-        rules = config(state)
+        is_bunker = state.get("game") == "bunker"
+        settings = bunker_config if is_bunker else configuration
+        info = settings.TYPE_INFO
+        title, items = settings.GROUPS[group]
+        rules = settings.config(state)
         if screen == "json":
             values = escape(json.dumps(rules, indent=4, ensure_ascii=False))
-            return f'{TYPE_INFO.emodzi} <b>{TYPE_INFO.name}</b>\n<pre><code class="language-json">{values}</code></pre>'
+            return f'{info.emodzi} <b>{info.name}</b>\n<pre><code class="language-json">{values}</code></pre>'
         if screen == "json_input":
+            example = '"reveal_mode": "turn"' if is_bunker else '"night_seconds": 90'
             return ("✒️ <b>Отправьте новые настройки</b>\n\n"
                     "Отправьте JSON-объект в эту тему. Можно указать только изменённые поля.\n"
-                    '<code>{"night_seconds": 90, "early_start": false}</code>')
+                    f'<code>{{{example}, "early_start": false}}</code>')
         if screen == "input":
             item = items[key]
+            if isinstance(item.default_value, str):
+                choices = "\n".join(f"<code>{escape(code)}</code> — {escape(label)}"
+                                    for code, label in item.choices.items())
+                return (f"✒️ <b>{item.emodzi} {item.name}</b>\n\n{item.description}\n\n"
+                        f"Сейчас — {item.display(rules[key])} · По умолчанию — {item.display(item.default_value)}\n\n"
+                        f"Отправьте один из ключей в эту тему.\n{choices}")
             return (f"✒️ <b>Введите новое значение для «{item.emodzi} {item.name}»</b>\n\n"
                     f"{item.description}\n\n"
                     f"Сейчас — {item.display(rules[key])} · По умолчанию — {item.display(item.default_value)}\n"
@@ -43,7 +57,11 @@ class GamesText:
 
         lines = [f"{item.emodzi} {item.name} — {item.display(rules[parameter])}"
                  for parameter, item in items.items()]
-        text = f"{TYPE_INFO.emodzi} <b>{TYPE_INFO.name} ({title})</b>\n<blockquote>" + "\n".join(lines) + "</blockquote>"
+        text = f"{info.emodzi} <b>{info.name} ({title})</b>\n<blockquote>" + "\n".join(lines) + "</blockquote>"
+        if is_bunker:
+            if group == "categories":
+                text += f"\nПрофессия включена всегда. Оставьте хотя бы {rules['rounds']} характеристик с учётом профессии."
+            return text
         if group == "roles":
             text += "\nЧисло игроков для появления роли. 0 — выключить."
         elif group == "timers":
@@ -95,6 +113,8 @@ class GamesText:
 
     @staticmethod
     def card(row, uid):
+        if row.game == "bunker":
+            return bunker.card(row.state, uid)
         s = row.state
         player = s["players"][str(uid)]
         role = player["role"]
@@ -129,6 +149,8 @@ class GamesText:
 
     @staticmethod
     def lobby(row, timestamp):
+        if row.game == "bunker":
+            return bunker.lobby(row.state, timestamp)
         s = row.state
         count = len(s["players"])
         remaining = max(0, s["deadline"] - timestamp)
@@ -162,8 +184,9 @@ class GamesText:
     @staticmethod
     def history_pages(state):
         pages = []
+        game = "Бункер · " if state.get("game") == "bunker" else ""
         for number, events in state.get("history", {}).items():
-            header = f"📖 <b>Хроника · Раунд {number}</b>"
+            header = f"📖 <b>Хроника · {game}Раунд {number}</b>"
             page = header
             for event in events:
                 line = "\n" + escape(event)
@@ -180,6 +203,8 @@ class GamesText:
 
     @staticmethod
     def results(state):
+        if state.get("game") == "bunker":
+            return bunker.results(state)
         winner = state["winner"]
         heading = {
             "town": "🏆 Мирные победили!",
@@ -242,6 +267,8 @@ class GamesText:
 
     @staticmethod
     def board(state, duration, closed=None):
+        if state.get("game") == "bunker":
+            return bunker.board(state, duration, closed)
         status = closed or state["status"]
         players = state["players"]
         votes = state["votes"]

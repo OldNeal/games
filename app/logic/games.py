@@ -4,11 +4,12 @@ from uuid import uuid4
 
 from app.exception.base import CoreError
 from app.exception.games import GameError, StaleBoardError
-from app.logic import mafia
-from app.logic.configuration import DEFAULTS, GROUPS, config, new_party_config
+from app.logic import bunker, bunker_config, configuration, mafia
 from app.logic.base import BaseLogic
-from app.validate.games import MafiaSession
+from app.validate.games import PartySession
 
+RULES = {"mafia": mafia, "bunker": bunker}
+CONFIGS = {"mafia": configuration, "bunker": bunker_config}
 MAX_DOWNTIME = 86400
 HEARTBEAT_SECONDS = 15
 SYNC_SECONDS = 120
@@ -24,7 +25,7 @@ def restore(s, previous, timestamp):
         return False
     s["instance"] = INSTANCE
     if timestamp - (previous or s["deadline"]) > MAX_DOWNTIME:
-        mafia.cancel(s)
+        RULES[s.get("game", "mafia")].cancel(s)
         s["events"] = [{"text": "Игра отменена из-за долгого простоя Амона.", "to": None}]
     else:
         if s["status"] == "farewell":
@@ -38,26 +39,27 @@ def restore(s, previous, timestamp):
 
 
 class GamesLogic(BaseLogic):
-    async def create(self, thread_id: int) -> MafiaSession:
+    async def create(self, thread_id: int, game: str = "mafia") -> PartySession:
         await self.client.game_account(self.tg_id)
-        state = mafia.new(self.tg_id, now())
+        state = RULES[game].new(self.tg_id, now())
         state["invite"] = secrets.token_hex(10)
-        state["title"] = self.chat.title or "Мафия"
-        row = await self.client.game_session_create(self.chat.id, thread_id, "mafia", state)
-        row.state["config"] = new_party_config(row.state["config"])
-        return MafiaSession.model_validate(row, from_attributes=True)
+        state["title"] = self.chat.title or ("Бункер" if game == "bunker" else "Мафия")
+        row = await self.client.game_session_create(self.chat.id, thread_id, game, state)
+        row.state["config"] = CONFIGS[game].new_party_config(row.state["config"])
+        return PartySession.model_validate(row, from_attributes=True)
 
     async def configure(self, sid, thread_id, changes, call=None):
         def apply(row):
             state = row.state
             if (self.chat.id, thread_id) != (row.chat_id, row.thread_id):
                 raise GameError("Откройте настройки в теме партии.")
+            catalog = CONFIGS[row.game]
             if call:
                 if call.revision != state.get("config_revision", 0):
                     raise GameError("Настройки изменились. Откройте /settings ещё раз.")
-                items = GROUPS[call.group][1]
+                items = catalog.GROUPS[call.group][1]
                 if call.action == "reset_all":
-                    patch = DEFAULTS
+                    patch = catalog.DEFAULTS
                 elif call.action == "reset":
                     patch = {key: item.default_value for key, item in items.items()}
                 elif call.action in ("input", "json_input"):
@@ -67,7 +69,7 @@ class GamesLogic(BaseLogic):
                     if item is None:
                         raise GameError("Неизвестный параметр.")
                     if call.action == "toggle" and isinstance(item.default_value, bool):
-                        value = not config(state)[call.key]
+                        value = not catalog.config(state)[call.key]
                     elif call.action == "default":
                         value = item.default_value
                     else:
@@ -75,24 +77,28 @@ class GamesLogic(BaseLogic):
                     patch = {call.key: value}
             else:
                 patch = changes
-            mafia.configure(state, patch, now())
+            RULES[row.game].configure(state, patch, now())
 
         return await self.change(sid, apply)
 
-    async def active(self) -> list[MafiaSession]:
-        return [MafiaSession.model_validate(row, from_attributes=True)
-                for row in await self.client.game_sessions() if row.game == "mafia"]
+    async def active(self) -> list[PartySession]:
+        return [PartySession.model_validate(row, from_attributes=True)
+                for row in await self.client.game_sessions() if row.game in RULES]
 
     async def heartbeat(self):
         return (await self.client.game_heartbeat(INSTANCE)).previous
 
-    async def save(self, row: MafiaSession) -> MafiaSession:
+    async def save(self, row: PartySession) -> PartySession:
         saved = await self.client.game_session_update(row.id, row.version, row.state)
-        return MafiaSession.model_validate(saved, from_attributes=True)
+        return PartySession.model_validate(saved, from_attributes=True)
 
     async def change(self, sid, apply):
         for attempt in range(3):
-            row = MafiaSession.model_validate(await self.client.game_session(sid), from_attributes=True)
+            row = PartySession.model_validate(await self.client.game_session(sid), from_attributes=True)
+            if row.game not in RULES:
+                raise GameError("Игра недоступна.")
+            if row.game == "bunker":
+                row.state["card_updates"] = []
             before = row.state["status"]
             if before in END:
                 raise GameError("Эта партия завершена.")
@@ -117,7 +123,7 @@ class GamesLogic(BaseLogic):
                 raise GameError("Откройте ссылку из сообщения о наборе.")
             if state["deadline"] <= now():
                 raise GameError("Набор завершён.")
-            mafia.join(state, self.tg_id, self.user.full_name[:60])
+            RULES[row.game].join(state, self.tg_id, self.user.full_name[:60])
 
         return await self.change(sid, enroll)
 
@@ -125,7 +131,7 @@ class GamesLogic(BaseLogic):
         def apply(row):
             if row.chat_id != chat_id:
                 raise GameError("Эта кнопка устарела.")
-            mafia.cancel(row.state)
+            RULES[row.game].cancel(row.state)
 
         return await self.change(sid, apply)
 
@@ -144,11 +150,18 @@ class GamesLogic(BaseLogic):
             if call.action == "leave" and dm:
                 if now() >= state["deadline"]:
                     raise GameError("Фаза завершается. Откройте /mygames ещё раз.")
-                mafia.leave(state, uid, now())
+                RULES[row.game].leave(state, uid, now())
             elif call.action == "start" and not dm:
                 if uid != state["creator"]:
                     raise GameError("Начать досрочно может только создатель.")
-                mafia.start(state, now())
+                RULES[row.game].start(state, now())
+            elif row.game == "bunker":
+                if call.action == "vote":
+                    if dm != state["config"]["secret_vote"]:
+                        raise GameError("Используйте кнопки текущего голосования.")
+                elif not dm or call.action not in ("reveal", "special"):
+                    raise GameError("Действие недоступно.")
+                bunker.act(state, uid, call.action, call.target, now())
             elif call.action == "confirm" and not dm:
                 mafia.confirm(state, uid, call.target, now())
             elif call.action == "vote" and ((dm and state["status"] == "night") or
@@ -163,7 +176,7 @@ class GamesLogic(BaseLogic):
         def timeout(row):
             if row.state["deadline"] > now():
                 return False
-            mafia.expire(row.state, now())
+            RULES[row.game].expire(row.state, now())
 
         return await self.change(sid, timeout)
 

@@ -4,12 +4,13 @@ from html import escape
 from weakref import WeakValueDictionary
 
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.utils.deep_linking import create_start_link
 
 from app.exception.games import GameError, StaleBoardError
 from app.logging.base import botlog
-from app.logic import mafia
-from app.logic.configuration import GROUPS, config
-from app.logic.games import END, GamesLogic, now
+from app.logic import bunker, mafia
+from app.logic.configuration import config
+from app.logic.games import CONFIGS, END, GamesLogic, now
 from app.service.base import BaseService
 from app.tg.buttons.games import GamesIKB
 from app.tg.callback.games import PrivateGameCall
@@ -46,23 +47,23 @@ class GamesService(BaseService):
             sid, invite = JoinDeep.parse(args)
             await self.change(sid, self.logic.join(sid, invite))
             await self.answer([AnswerBody(text=(
-                "✅ <b>Вы в игре!</b> Роль пришлю при старте.\n🎴 Мои партии — /mygames"
+                "✅ <b>Вы в игре!</b> Карточку пришлю при старте.\n🎴 Мои партии — /mygames"
             ))])
-        elif name == "mafia":
+        elif name in CONFIGS:
             if dm or self.message.sender_chat:
-                raise GameError("Отправьте /mafia от своего имени в группе.")
-            row = await self.logic.create(self.thread_id)
+                raise GameError(f"Отправьте /{name} от своего имени в группе.")
+            row = await self.logic.create(self.thread_id, name)
             self.schedule(row)
             async with self.locks.setdefault(row.id, asyncio.Lock()):
                 await self.lobby(row)
-        elif name in ("leave", "mygames"):
+        elif name in ("leave", "mygames") or (name == "start" and args == "mygames"):
             if not dm:
                 raise GameError("Откройте /mygames в личном чате с Амоном.")
             rows = [row for row in await self.logic.active()
-                    if self.tg_id in row.players]
+                    if self.tg_id in row.participants]
             if not rows:
                 await self.answer([AnswerBody(text=(
-                    "🎭 Нет активных партий. Для старта — /mafia в группе."
+                    "🎭 Нет активных партий. Для старта — /mafia или /bunker в группе."
                 ))])
             for row in rows:
                 await self.card(row, self.tg_id)
@@ -86,11 +87,13 @@ class GamesService(BaseService):
                 if state:
                     await state.clear()
                 raise GameError("Настройки доступны создателю партии и администраторам.")
-        group = call.group if call else "timers"
-        if group not in GROUPS:
+        catalog = CONFIGS[row.game]
+        groups = catalog.GROUPS
+        group = call.group if call else next(iter(groups))
+        if group not in groups:
             raise GameError("Откройте /settings ещё раз.")
         action = call.action if call else "show"
-        if action == "input" and call.key not in GROUPS[group][1]:
+        if action == "input" and call.key not in groups[group][1]:
             raise GameError("Неизвестный параметр.")
         if action in ("input", "json_input") and call.revision != row.state.get("config_revision", 0):
             if state:
@@ -109,14 +112,15 @@ class GamesService(BaseService):
         if args or action in ("toggle", "default", "reset", "reset_all"):
             if action == "input":
                 try:
-                    changes = {call.key: int(args)}
+                    item = groups[group][1][call.key]
+                    changes = {call.key: args if isinstance(item.default_value, str) else int(args)}
                 except ValueError as exc:
                     raise GameError("Введите целое число.") from exc
             else:
                 try:
                     changes = json5.loads(args, allow_duplicate_keys=False) if args else {}
                 except ValueError as exc:
-                    raise GameError('Проверьте JSON. Пример {"night_seconds": 90}') from exc
+                    raise GameError('Проверьте JSON. Пример {"lobby_seconds": 90}') from exc
             row = await self.change(row.id, self.logic.configure(row.id, self.thread_id, changes, call))
             if action == "json_input":
                 screen = "json"
@@ -124,8 +128,8 @@ class GamesService(BaseService):
             await state.clear()
         if self.callback:
             if action == "toggle":
-                item = GROUPS[group][1][call.key]
-                value = item.display(config(row.state)[call.key])
+                item = groups[group][1][call.key]
+                value = item.display(catalog.config(row.state)[call.key])
                 await self.callback.answer(f"{item.emodzi} {item.name} — {value}\n{item.description}")
             else:
                 await self.callback.answer()
@@ -159,14 +163,14 @@ class GamesService(BaseService):
             if self.chat.type != "private":
                 row = next((row for row in await self.logic.active()
                             if (row.chat_id, row.thread_id) == (self.chat.id, self.thread_id)), None)
-                if row:
+                if row and row.game == "mafia":
                     rules = config(row.state)
             description = self.text.role_description(role, rules) if rules else self.text.role_description(role)
             await self.callback.answer(description, show_alert=True)
 
     async def history(self, call):
         row = await self.logic.client.game_session(call.session)
-        if (row.game != "mafia" or row.state["status"] != "finished"
+        if (row.game not in CONFIGS or row.state["status"] != "finished"
                 or (self.chat.id, self.thread_id) != (row.chat_id, row.thread_id)):
             raise GameError("Хроника доступна в исходной теме после завершения партии.")
         pages = self.text.history_pages(row.state)
@@ -196,7 +200,7 @@ class GamesService(BaseService):
             if not reply.reply_markup and reply.text and reply.text.startswith("🕯 Последние слова"):
                 raise GameError("Время для последних слов истекло или сообщение уже отправлено.")
         rows = [row for row in await self.logic.active()
-                if mafia.chat_recipients(row.state, self.tg_id, now())]
+                if row.game == "mafia" and mafia.chat_recipients(row.state, self.tg_id, now())]
         if reply and reply.reply_markup:
             if not reply.from_user or reply.from_user.id != self.bot.id:
                 raise GameError("Ответьте на карточку роли из /mygames.")
@@ -278,14 +282,14 @@ class GamesService(BaseService):
             return await self.callback.answer("🔒 Ход уже принят. Изменить или отменить его нельзя.")
         if call.action == "cancel":
             raise GameError("Кнопка устарела. Администратор может завершить игру через /endgame.")
-        night = call.action == "vote" and self.chat.type == "private"
+        private_ballot = call.action == "vote" and self.chat.type == "private"
         try:
             await self.change(call.session, self.logic.action(call, self.thread_id, self.message.message_id),
-                              night_call=call if night else None)
+                              private_vote=call if private_ballot else None)
         except StaleBoardError:
             await self.clear_buttons(self.chat.id, self.message.message_id)
             raise
-        if not night:
+        if not private_ballot:
             if call.action == "confirm":
                 await self.callback.answer("👍 Исключить" if call.target else "👎 Оставить")
             elif call.action == "vote":
@@ -301,11 +305,12 @@ class GamesService(BaseService):
             cls.reminder_times.pop(row.id, None)
         else:
             cls.deadlines[row.id] = row.state["deadline"]
-            if row.state["status"] in ("night", "day", "confirm") and config(row.state)["reminder_seconds"]:
+            seconds = CONFIGS[row.game].config(row.state).get("reminder_seconds", 0)
+            if row.state["status"] in ("night", "day", "confirm", "vote", "reveal") and seconds:
                 phase = row.state["phase"]
                 if cls.reminders.get(row.id, (None, False))[0] != phase:
                     cls.reminders[row.id] = (phase, False)
-                cls.reminder_times[row.id] = row.state["deadline"] - config(row.state)["reminder_seconds"]
+                cls.reminder_times[row.id] = row.state["deadline"] - seconds
             else:
                 cls.reminders.pop(row.id, None)
                 cls.reminder_times.pop(row.id, None)
@@ -315,11 +320,15 @@ class GamesService(BaseService):
             row = await self.logic.client.game_session(sid)
             state = row.state
             remaining = state["deadline"] - now()
-            if (state["status"] not in ("night", "day", "confirm")
-                    or not 0 < remaining <= config(state)["reminder_seconds"]
+            if (state["status"] not in ("night", "day", "confirm", "vote", "reveal")
+                    or not 0 < remaining <= CONFIGS[row.game].config(state)["reminder_seconds"]
                     or self.reminders.get(sid) != (state["phase"], False)):
                 return
             self.reminders[sid] = (state["phase"], True)
+            if row.game == "bunker":
+                body = AnswerBody(text=f"⏳ Бункер · До конца хода — {remaining} сек. Откройте /mygames")
+                await asyncio.gather(*(self.private(uid, body) for uid in bunker.waiting_players(state)))
+                return
             waiting = mafia.waiting_players(state)
             if state["status"] == "night":
                 body = AnswerBody(text=f"🌙 До конца ночи — {remaining} сек. Ход — /mygames")
@@ -329,13 +338,18 @@ class GamesService(BaseService):
                 await self.group(row, AnswerBody(text=f"⏳ До конца голосования — {remaining} сек.\n"
                                                        f"Ещё не голосовали — {names}"))
 
-    async def change(self, sid, operation, restored=False, night_call=None):
+    async def change(self, sid, operation, restored=False, private_vote=None):
         async with self.locks.setdefault(sid, asyncio.Lock()):
             row, before = await operation
             self.schedule(row)
             if before is not None:
-                if night_call is not None:
-                    await self.confirm_night(row, night_call)
+                if private_vote is not None and row.game == "mafia":
+                    await self.confirm_night(row, private_vote)
+                elif private_vote is not None:
+                    try:
+                        await self.callback.answer("🗳 Голос принят")
+                    except TelegramAPIError:
+                        botlog.logger.warning("Не удалось подтвердить голос", session_id=row.id)
                 await self.publish(row, before, restored)
             return row
 
@@ -410,7 +424,13 @@ class GamesService(BaseService):
         duration = max(0, state["deadline"] - now())
         text = self.text.board(state, duration, closed)
         targets = row.players if state["status"] == "day" else []
-        markup = None if closed else self.IKB.controls(row, targets=targets)
+        if closed:
+            markup = None
+        elif row.game == "bunker":
+            url = await create_start_link(self.bot, "mygames")
+            markup = self.IKB.controls(row, private_url=url)
+        else:
+            markup = self.IKB.controls(row, targets=targets)
         message = state.get("board_message")
         if not closed and state.get("board_phase") != state["phase"]:
             message = None
@@ -432,6 +452,30 @@ class GamesService(BaseService):
             if message and message != sent.message_id:
                 await self.clear_buttons(row.chat_id, message)
 
+    async def bunker_phase(self, row, before, restored):
+        state = row.state
+        changed = state.get("board_phase") != state["phase"]
+        if (changed or state["status"] in END) and state.get("board_message"):
+            results = state["results"]
+            if before == "vote" and results and results[-1]["phase"] == state["board_phase"]:
+                await self.board(row, closed="vote")
+            else:
+                await self.clear_buttons(row.chat_id, state["board_message"])
+        if state["status"] in END:
+            return
+        await self.board(row)
+        recipients = set(state.get("card_updates", []))
+        if restored or before == "lobby":
+            recipients.update(row.participants)
+        elif changed:
+            if state["status"] == "discussion" and state["config"]["specials"]:
+                recipients.update(row.players)
+            elif state["status"] == "reveal" or (
+                state["status"] == "vote" and state["config"]["secret_vote"]
+            ):
+                recipients.update(bunker.waiting_players(state))
+        await asyncio.gather(*(self.card(row, uid) for uid in recipients.intersection(row.participants)))
+
     async def publish(self, row, before, restored):
         state = row.state
         status = state["status"]
@@ -448,8 +492,18 @@ class GamesService(BaseService):
                 public.append(text)
             else:
                 await self.private(event["to"], AnswerBody(text=f"<b>{escape(state['title'])}</b>\n{text}"))
-        if public:
-            await self.group(row, AnswerBody(text="\n".join(public)))
+        batch = []
+        for line in public:
+            if batch and sum(map(len, batch)) + len(batch) + len(line) > 4000:
+                await self.group(row, AnswerBody(text="\n".join(batch)))
+                batch.clear()
+            batch.append(line)
+        if batch:
+            await self.group(row, AnswerBody(text="\n".join(batch)))
+        if row.game == "bunker" and status != "lobby":
+            await self.bunker_phase(row, before, restored)
+            if status != "finished":
+                return
         if before in ("day", "confirm") and status != before:
             if state.get("board_message"):
                 await self.board(row, closed=before)

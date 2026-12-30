@@ -1,4 +1,5 @@
 from aiogram.filters.callback_data import CallbackData
+from pydantic import field_validator
 
 
 class GameCall(CallbackData, prefix="game"):
@@ -28,3 +29,18 @@ class SettingsCall(CallbackData, prefix="settings"):
     action: str = "show"
     key: str = ""
     tg_id: int = 0
+
+    @field_validator("key")
+    @classmethod
+    def expand_key(cls, key):
+        if key.startswith("c_"):
+            return "category_" + key[2:]
+        if key.startswith("s_"):
+            return "special_" + key[2:]
+        return key
+
+    def pack(self):
+        # Telegram ограничивает callback_data 64 байтами.
+        key = self.key.replace("category_", "c_").replace("special_", "s_")
+        compact = self.model_copy(update={"key": key})
+        return super(SettingsCall, compact).pack()
