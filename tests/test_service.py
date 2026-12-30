@@ -109,7 +109,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.row["state"]["pending"], selected["pending"])
             for uid in range(2, 5):
                 await self.click(uid, "reveal", reveal.phase, reveal.target, dm=True)
-            self.assertIn(f"<b>&lt;1&gt;</b>\n{profession}", GamesText.board(self.row["state"], 10))
+            self.assertIn(f"<b>&lt;1&gt;</b>\n• Профессия — {profession}", GamesText.board(self.row["state"], 10))
             self.assertEqual(self.row["state"]["status"], "discussion")
             for step in range(10):
                 state = self.row["state"]

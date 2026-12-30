@@ -153,7 +153,8 @@ def board(state, duration, closed=None):
         if not player["alive"]:
             continue
         shield = " 🛡" if player.get("shield") else ""
-        details = [escape(player["profile"][key]) for key in player["revealed"]]
+        details = [f"• {escape(CATEGORIES[key])} — {escape(player['profile'][key])}"
+                   for key in player["revealed"]]
         profiles.append((f"<b>{names[int(uid)]}</b>{shield}", details))
 
     # При длинных именах оставляем на табло последние раскрытия, а все ходы есть в хронике.
@@ -164,8 +165,8 @@ def board(state, duration, closed=None):
             visible = details[-limit:] if limit else []
             if len(visible) < len(details):
                 visible.insert(0, "…")
-            rows.append(f"{name}\n" + (" · ".join(visible) or "🔒 Карточка закрыта"))
-        text = "\n".join(lines + rows)
+            rows.append(f"{name}\n" + ("\n".join(visible) or "🔒 Карточка закрыта"))
+        text = "\n".join(lines) + "\n\n".join(rows)
         if len(text.encode("utf-16-le")) <= 8192:
             return text
     return "\n".join(lines)
