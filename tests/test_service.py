@@ -102,14 +102,14 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.click(1, "reveal", reveal.phase, reveal.target, dm=True)
             selected = self.row["state"]
             profession = selected["players"]["1"]["profile"]["profession"]
-            self.assertIn("<b>&lt;1&gt;</b>\n🔒 Карточка закрыта", GamesText.board(selected, 10))
+            self.assertIn("<b>&lt;1&gt;</b>\n<blockquote expandable>🔒 Карточка закрыта</blockquote>", GamesText.board(selected, 10))
             self.assertFalse(selected["events"])
             service = GamesService(self.bot)
             await service.change(11, service.logic.recover(11, 1000), restored=True)
             self.assertEqual(self.row["state"]["pending"], selected["pending"])
             for uid in range(2, 5):
                 await self.click(uid, "reveal", reveal.phase, reveal.target, dm=True)
-            self.assertIn(f"<b>&lt;1&gt;</b>\n• Профессия — {profession}", GamesText.board(self.row["state"], 10))
+            self.assertIn(f"<b>&lt;1&gt;</b>\n<blockquote expandable>• Профессия — {profession}</blockquote>", GamesText.board(self.row["state"], 10))
             self.assertEqual(self.row["state"]["status"], "discussion")
             for step in range(10):
                 state = self.row["state"]
@@ -130,6 +130,54 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                          if "Голосование завершено" in call.args[0]]
             self.assertEqual(len(summaries), len(self.row["state"]["results"]))
             self.assertNotIn("→", summaries[0])
+
+    async def test_bunker_board_limits_expandable_player_cards(self):
+        from app.logic import bunker
+
+        state = bunker.new(1, 1000)
+        state["title"] = "Группа"
+        for uid in range(1, 17):
+            bunker.join(state, uid, "<" * 60)
+        bunker.start(state, 1001)
+        for player in state["players"].values():
+            player["revealed"] = list(player["profile"])
+        board = GamesText.board(state, 20)
+        self.assertLessEqual(len(board.encode("utf-16-le")), 8192)
+        self.assertEqual(board.count("<blockquote expandable>"), 16)
+        self.assertEqual(board.count("</blockquote>"), 16)
+        self.assertNotIn("<" * 60, board)
+
+    async def test_lobby_controls_for_both_games(self):
+        for game in ("mafia", "bunker"):
+            with self.subTest(game=game):
+                await self.command(1, game)
+                original = self.row["state"]["deadline"]
+                self.bot.get_chat_member.return_value = Obj(status="member")
+                self.assertIn("администратор", await self.click(2, "extend", 0))
+                self.assertEqual(self.row["state"]["deadline"], original)
+                await self.click(1, "extend", 0)
+                self.assertEqual(self.row["state"]["deadline"], original + 180)
+                original_config = deepcopy(self.row["state"]["config"])
+                await self.click(1, "manual", 0)
+                self.assertTrue(self.row["state"]["manual_lobby"])
+                self.assertNotIn(11, GamesService.deadlines)
+                self.assertEqual(self.row["state"]["config"], original_config)
+                self.assertIn("без таймера", self.bot.edit_message_text.await_args.args[0])
+                self.assertIn("без таймера", await self.click(1, "extend", 0))
+                service = GamesService(self.bot)
+                await service.change(11, service.logic.recover(11, 1000), restored=True)
+                self.assertNotIn(11, GamesService.deadlines)
+                await self.click(1, "manual", 0)
+                self.assertFalse(self.row["state"]["manual_lobby"])
+                self.assertEqual(self.row["state"]["deadline"], 1000 + original_config["lobby_seconds"])
+                self.assertEqual(GamesService.deadlines[11], self.row["state"]["deadline"])
+                await self.click(1, "manual", 0)
+                invite = "join_11_" + self.row["state"]["invite"]
+                for uid in range(1, 5):
+                    await self.command(uid, "start", invite, True)
+                await self.click(1, "start", 0)
+                self.assertNotEqual(self.row["state"]["status"], "lobby")
+                GamesService.deadlines.clear()
 
     async def test_wiki_navigation(self):
         await self.command(1, "games", dm=True)
@@ -356,6 +404,21 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                     team = "Сам за себя"
                 self.assertIn(f"\n{team} ·", answer.await_args.args[0])
                 self.assertLessEqual(len(answer.await_args.args[0]), 200)
+
+    async def test_settings_groups_fit_three_buttons_per_row(self):
+        from app.logic import bunker_config, configuration
+        from app.tg.buttons.games import GamesIKB
+
+        for game, catalog in (("mafia", configuration), ("bunker", bunker_config)):
+            row = Obj(id=11, game=game, state={"config": catalog.DEFAULTS, "config_revision": 0})
+            markup = GamesIKB(1).settings(row, next(iter(catalog.GROUPS)))
+            group_rows = []
+            for line in markup.inline_keyboard:
+                if all(SettingsCall.unpack(button.callback_data).action == "show"
+                       and not SettingsCall.unpack(button.callback_data).key for button in line):
+                    group_rows.append(line)
+            self.assertEqual(sum(map(len, group_rows)), len(catalog.GROUPS))
+            self.assertTrue(all(len(line) <= 3 for line in group_rows))
 
     async def test_settings_editor_and_json(self):
         await self.command(1, "mafia")

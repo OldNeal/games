@@ -94,7 +94,7 @@ def start(s, now):
         raise ValueError("Регистрация закрыта.")
     if now >= s["deadline"]:
         raise ValueError("Время регистрации истекло.")
-    if not config(s)["early_start"] or s["creator_left"]:
+    if (not config(s)["early_start"] and not s.get("manual_lobby")) or s["creator_left"]:
         raise ValueError("Досрочный старт недоступен.")
     _start(s, now)
 

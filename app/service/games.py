@@ -288,6 +288,17 @@ class GamesService(BaseService):
             return await self.callback.answer("🔒 Ход уже принят. Изменить или отменить его нельзя.")
         if call.action == "cancel":
             raise GameError("Кнопка устарела. Администратор может завершить игру через /endgame.")
+        if call.action in ("extend", "manual"):
+            if self.chat.type == "private":
+                raise GameError("Используйте кнопки в теме партии.")
+            row = await self.logic.client.game_session(call.session)
+            if (self.chat.id, self.thread_id) != (row.chat_id, row.thread_id):
+                raise GameError("Откройте исходную тему партии.")
+            if self.tg_id != row.state["creator"]:
+                await self.require_admin(row.chat_id)
+            await self.change(call.session, self.logic.lobby_control(call, self.thread_id, self.message.message_id))
+            await self.callback.answer("✅ Настройки набора обновлены")
+            return
         private_ballot = call.action == "vote" and self.chat.type == "private"
         try:
             await self.change(call.session, self.logic.action(call, self.thread_id, self.message.message_id),
@@ -310,6 +321,11 @@ class GamesService(BaseService):
             cls.reminders.pop(row.id, None)
             cls.reminder_times.pop(row.id, None)
         else:
+            if row.state["status"] == "lobby" and row.state.get("manual_lobby"):
+                cls.deadlines.pop(row.id, None)
+                cls.reminders.pop(row.id, None)
+                cls.reminder_times.pop(row.id, None)
+                return
             cls.deadlines[row.id] = row.state["deadline"]
             seconds = CONFIGS[row.game].config(row.state).get("reminder_seconds", 0)
             if row.state["status"] in ("night", "day", "confirm", "vote", "reveal") and seconds:

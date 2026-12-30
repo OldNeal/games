@@ -44,7 +44,10 @@ class GamesIKB(BotIKB):
         rows = [2] * (len(items) // 2)
         if len(items) % 2:
             rows.append(1)
-        return self.builder.adjust(*rows, 1, len(groups), 1, 1, 1).as_markup()
+        group_rows = [3] * (len(groups) // 3)
+        if len(groups) % 3:
+            group_rows.append(len(groups) % 3)
+        return self.builder.adjust(*rows, 1, *group_rows, 1, 1, 1).as_markup()
 
     def endgame(self, row):
         for label, choice in (("🛑 Завершить", 1), ("↩️ Продолжить", 0)):
@@ -103,8 +106,11 @@ class GamesIKB(BotIKB):
             return kb.adjust(2).as_markup()
         if join_url:
             kb.button(text="🙋 Вступить", url=join_url)
-            if rules["early_start"] and not state["creator_left"]:
+            if (rules["early_start"] or state.get("manual_lobby")) and not state["creator_left"]:
                 add("▶️ Начать игру", "start")
+            if not state.get("manual_lobby"):
+                add("⏱ Продлить на 3 минуты", "extend")
+            add("▶️ Включить таймер" if state.get("manual_lobby") else "⏸ Отключить автостарт", "manual")
             kb.button(text=f"{settings.TYPE_INFO.emodzi} Настройки", callback_data=SettingsCall(
                 session=session.id, revision=state.get("config_revision", 0), group=next(iter(settings.GROUPS)),
             ))

@@ -10,6 +10,8 @@ from app.validate.games import PartySession
 
 RULES = {"mafia": mafia, "bunker": bunker}
 CONFIGS = {"mafia": configuration, "bunker": bunker_config}
+MANUAL_LOBBY_DEADLINE = 2**31 - 1
+LOBBY_EXTENSION_SECONDS = 180
 MAX_DOWNTIME = 86400
 HEARTBEAT_SECONDS = 15
 SYNC_SECONDS = 120
@@ -28,7 +30,10 @@ def restore(s, previous, timestamp):
         RULES[s.get("game", "mafia")].cancel(s)
         s["events"] = [{"text": "Игра отменена из-за долгого простоя Амона.", "to": None}]
     else:
-        if s["status"] == "farewell":
+        if s.get("manual_lobby") and s["status"] == "lobby":
+            s["deadline"] = MANUAL_LOBBY_DEADLINE
+            s["events"].append({"text": "Амон вернулся. Набор открыт без таймера.", "to": None})
+        elif s["status"] == "farewell":
             mafia.resume_legacy(s, timestamp)
         else:
             stopped = previous if previous is not None else timestamp
@@ -78,8 +83,34 @@ class GamesLogic(BaseLogic):
             else:
                 patch = changes
             RULES[row.game].configure(state, patch, now())
+            if state.get("manual_lobby"):
+                state["deadline"] = MANUAL_LOBBY_DEADLINE
 
         return await self.change(sid, apply)
+
+    async def lobby_control(self, call, thread_id, message_id):
+        def apply(row):
+            state = row.state
+            if (self.chat.id, thread_id) != (row.chat_id, row.thread_id):
+                raise GameError("Откройте исходную тему партии.")
+            if (state["status"] != "lobby" or call.phase != state["phase"]
+                    or message_id != state.get("message") or now() >= state["deadline"]):
+                raise GameError("Набор завершён или кнопка устарела.")
+            if call.action == "extend":
+                if state.get("manual_lobby"):
+                    raise GameError("Набор уже открыт без таймера.")
+                state["deadline"] += LOBBY_EXTENSION_SECONDS
+            elif call.action == "manual":
+                state["manual_lobby"] = not state.get("manual_lobby", False)
+                if state["manual_lobby"]:
+                    state["deadline"] = MANUAL_LOBBY_DEADLINE
+                else:
+                    state["phase_started"] = now()
+                    state["deadline"] = now() + state["config"]["lobby_seconds"]
+            else:
+                raise GameError("Действие недоступно.")
+
+        return await self.change(call.session, apply)
 
     async def active(self) -> list[PartySession]:
         return [PartySession.model_validate(row, from_attributes=True)

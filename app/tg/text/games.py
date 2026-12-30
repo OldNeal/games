@@ -190,12 +190,14 @@ class GamesText:
         names = "\n".join(f"{i}. {escape(p['name'])}" for i, p in enumerate(s["players"].values(), 1))
         rules = config(s)
         lineup = GamesText.lineup(count, rules)
-        start = " Создатель может начать раньше." if rules["early_start"] else ""
+        start = " Создатель может начать игру." if rules["early_start"] or s.get("manual_lobby") else ""
+        timer_text = ("⏸ Набор открыт без таймера. Начните игру кнопкой.\n"
+                      if s.get("manual_lobby") else f"⏳ До конца набора — {remaining} сек.\n")
         return (
             "🎭 <b>Мафия · Набор игроков</b>\n\n"
             f"👥 <b>Игроки · {count} из {rules['max_players']}</b>\n{names or 'Пока никто не вступил.'}\n\n"
             f"{lineup}\n\n"
-            f"⏳ До конца набора — {remaining} сек.\n"
+            f"{timer_text}"
             f"Для старта нужно хотя бы {rules['min_players']} игроков.{start}\n\n"
             "👇 Нажмите «Вступить» и запустите Амона в личке. Понадобится аккаунт Нила."
         )

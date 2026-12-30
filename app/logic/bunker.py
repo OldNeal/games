@@ -99,7 +99,7 @@ def cancel(s):
 def start(s, now):
     if s["status"] != "lobby" or now >= s["deadline"]:
         raise ValueError("Регистрация закрыта.")
-    if not s["config"]["early_start"] or s["creator_left"]:
+    if (not s["config"]["early_start"] and not s.get("manual_lobby")) or s["creator_left"]:
         raise ValueError("Досрочный старт недоступен.")
     _start(s, now)
 

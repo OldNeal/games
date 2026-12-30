@@ -11,14 +11,16 @@ def lobby(state, timestamp):
     remaining = max(0, state["deadline"] - timestamp)
     names = "\n".join(f"{i}. {escape(p['name'])}" for i, p in enumerate(state["players"].values(), 1))
     seats = f" ({bunker.capacity(count, rules)})" if count else ""
-    start = " Создатель может начать раньше." if rules["early_start"] else ""
+    start = " Создатель может начать игру." if rules["early_start"] or state.get("manual_lobby") else ""
+    timer_text = ("⏸ Набор открыт без таймера. Начните игру кнопкой.\n"
+                  if state.get("manual_lobby") else f"⏳ До конца набора — {remaining} сек.\n")
     return (
         "🛡 <b>Бункер · Набор игроков</b>\n\n"
         f"👥 <b>Игроки · {count} из {rules['max_players']}</b>\n{names or 'Пока никто не вступил.'}\n\n"
         "🌍 После катастрофы вы нашли убежище, но мест хватит не всем. Раскрывайте характеристики персонажей, обсуждайте их пользу и голосуйте, чтобы решить, кто попадёт в бункер.\n"
         f"🔄 Раундов — {rules['rounds']} · 🛏 Мест в бункере — {rules['capacity_percent']}% от числа игроков "
         f"с округлением вверх{seats}.\n\n"
-        f"⏳ До конца набора — {remaining} сек.\n"
+        f"{timer_text}"
         f"Для старта нужно хотя бы {rules['min_players']} игроков.{start}\n\n"
         "👇 Нажмите «Вступить» и запустите Амона в личке. Понадобится аккаунт Нила."
     )
@@ -83,7 +85,10 @@ def board(state, duration, closed=None):
     status = closed or state["status"]
     players = state["players"]
     rules = config(state)
-    names = {int(uid): escape(player["name"]) for uid, player in players.items()}
+    names = {
+        int(uid): escape(player["name"][:20] + ("…" if len(player["name"]) > 20 else ""))
+        for uid, player in players.items()
+    }
     active = sum(player["alive"] for player in players.values())
     lines = [
         f"🛡 <b>Бункер · Раунд {state['round']}/{rules['rounds']}</b> · Игроков — {active} · Мест — {state['capacity']}",
@@ -165,7 +170,8 @@ def board(state, duration, closed=None):
             visible = details[-limit:] if limit else []
             if len(visible) < len(details):
                 visible.insert(0, "…")
-            rows.append(f"{name}\n" + ("\n".join(visible) or "🔒 Карточка закрыта"))
+            content = "\n".join(visible) or "🔒 Карточка закрыта"
+            rows.append(f"{name}\n<blockquote expandable>{content}</blockquote>")
         text = "\n".join(lines) + "\n\n".join(rows)
         if len(text.encode("utf-16-le")) <= 8192:
             return text
