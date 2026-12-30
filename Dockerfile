@@ -7,10 +7,15 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+RUN apt-get update && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 RUN useradd --create-home botuser && chown botuser:botuser /app
 
 COPY --chown=botuser:botuser . .
-USER botuser
+COPY --chmod=755 entrypoint.sh /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh
+ENTRYPOINT ["/entrypoint.sh"]
 CMD ["python", "run.py"]
