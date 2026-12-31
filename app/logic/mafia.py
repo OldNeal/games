@@ -194,20 +194,23 @@ def targets(s, uid) -> list[int]:
         return []
     if not day and (s["status"] != "night" or not ROLES[role].night):
         return []
+    rules = config(s)
     result = []
     for key, player in s["players"].items():
         if not player["alive"]:
             continue
         target = int(key)
         if day:
-            if target == uid and (not config(s)["allow_day_self"] or role == "clown"):
+            if target == uid and (not rules["allow_day_self"] or role == "clown"):
                 continue
         elif role == "doctor":
-            if target == uid and (not config(s)["allow_doctor_self"] or actor.get("self_healed")):
+            if target == uid and (not rules["allow_doctor_self"] or actor.get("self_healed")):
                 continue
-            if target == actor["last_healed"] and not config(s)["allow_repeat_heal"]:
+            if target == actor["last_healed"] and not rules["allow_repeat_heal"]:
                 continue
-        elif target == uid or (role in MAFIA_ROLES and not config(s)["allow_mafia_allies"] and player["role"] in MAFIA_ROLES):
+        elif target == uid or (role in MAFIA_ROLES and not rules["allow_mafia_allies"] and player["role"] in MAFIA_ROLES):
+            continue
+        elif role == "lover" and target == actor.get("last_blocked") and not rules.get("allow_repeat_block"):
             continue
         result.append(target)
     return result
@@ -398,7 +401,9 @@ def _night(s):
             visits.setdefault(target, []).append(key)
             name = s["players"][str(target)]["name"]
             _record(s, f"{ROLES[role].name} · {player['name']} → {name}")
-        if role == "doctor":
+        if role == "lover":
+            player["last_blocked"] = target
+        elif role == "doctor":
             player["last_healed"] = target
             if target == int(key):
                 player["self_healed"] = True
@@ -426,6 +431,7 @@ def _night(s):
     mafia_target = don_target if don_target is not None else _plurality(s, attacks)
     attack_targets = (mafia_target, maniac_target)
     if healed is not None and healed in attack_targets:
+        _emit(s, ROLES["doctor"].night.saved_notice, healed)
         _record(s, f"🩺 Доктор спас игрока {s['players'][str(healed)]['name']}.")
     for target in attack_targets:
         if target is None or target == healed:

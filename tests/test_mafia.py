@@ -154,6 +154,7 @@ class MafiaTests(unittest.TestCase):
         private = [e for e in state["events"] if e["to"] is not None]
         self.assertEqual(private, [
             {"text": "🔎 Проверка · Игрок 1 — мафия.", "to": 2},
+            {"text": ROLE_METADATA.roles["doctor"].night.saved_notice, "to": 5},
             {"text": ROLE_METADATA.roles["lover"].night.blocked_notice, "to": 5},
         ])
         mafia.expire(state, 183)
@@ -243,6 +244,27 @@ class MafiaTests(unittest.TestCase):
         self.assertIn({"text": "👁 Посетители · Игрок 1 — Игрок 6.", "to": 10}, state["events"])
         self.assertIn({"text": ROLE_METADATA.roles["lover"].night.blocked_notice, "to": 1}, state["events"])
         self.assertNotIn("Дон · Игрок 1 → Игрок 8", state["history"]["1"])
+
+    def test_lover_repeat_visit(self):
+        state = game()
+        state["config"]["max_missed_nights"] = 0
+        mafia.act(state, 4, 1, 120)
+        for deadline in (230, 290, 410):
+            mafia.expire(state, deadline)
+        state = json.loads(json.dumps(state))
+        self.assertNotIn(1, mafia.targets(state, 4))
+        self.assertIn(2, mafia.targets(state, 4))
+        with self.assertRaisesRegex(ValueError, "недоступен"):
+            mafia.act(state, 4, 1, 420)
+
+        repeat = json.loads(json.dumps(state))
+        repeat["config"]["allow_repeat_block"] = True
+        mafia.act(repeat, 4, 1, 420)
+        self.assertEqual(repeat["votes"]["4"], 1)
+
+        for deadline in (530, 590, 710):
+            mafia.expire(state, deadline)
+        self.assertIn(1, mafia.targets(state, 4))
 
     def test_lover_blocks_special_actions(self):
         for uid, target in [(4, 1), (5, 5), (10, 8)]:
@@ -423,6 +445,8 @@ class MafiaTests(unittest.TestCase):
                 mafia.act(state, 4, 5, 122)
             mafia.expire(state, 230)
             self.assertEqual(state["players"]["5"]["alive"], healed)
+            saved = [e for e in state["events"] if e["text"] == ROLE_METADATA.roles["doctor"].night.saved_notice]
+            self.assertEqual([e["to"] for e in saved], [5] if healed else [])
             self.assertEqual([e["last_words"] for e in state["events"] if "last_words" in e],
                              [] if healed else [5])
 

@@ -18,6 +18,7 @@ class NightAction(BaseModel):
     self_button: str = ""
     self_confirmation: str = ""
     blocked_notice: str = ""
+    saved_notice: str = ""
 
 
 class RuleNote(BaseModel):
@@ -40,12 +41,13 @@ class Role(Section):
     def describe(self, rules, *, short=False, self_healed=False):
         lines = [self.card_hint if short else self.description]
         for key, note in self.rule_notes.items():
+            enabled = rules.get(key, SETTING_METADATA.types["mafia"][key].default_value)
             if short and key == "allow_doctor_self" and self_healed:
                 text = self.used_hint
             elif short:
-                text = note.card_enabled if rules[key] else note.card_disabled
+                text = note.card_enabled if enabled else note.card_disabled
             else:
-                text = note.enabled if rules[key] else note.disabled
+                text = note.enabled if enabled else note.disabled
             if text:
                 lines.append(text)
         return ("\n" if short else " ").join(lines)
@@ -90,6 +92,8 @@ class RoleMetadata(BaseModel):
         if not self.roles["lover"].night.blocked_notice:
             raise ValueError("Missing lover notification")
         doctor = self.roles["doctor"].night
+        if not doctor.saved_notice:
+            raise ValueError("Missing doctor notification")
         if not (doctor.self_button and doctor.self_confirmation):
             raise ValueError("Missing special action labels")
         return self

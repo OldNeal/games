@@ -316,6 +316,13 @@
         "description": "Доктор может лечить одного игрока две ночи подряд.",
         "default_value": false
       },
+      "allow_repeat_block": {
+        "name": "Блокировка подряд",
+        "group": "rules",
+        "emodzi": "💋",
+        "description": "Любовница может отвлекать одного игрока две ночи подряд.",
+        "default_value": false
+      },
       "mute_night": {
         "name": "Ночью",
         "group": "mutes",
