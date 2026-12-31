@@ -43,8 +43,8 @@ class BotLogMiddleware(BaseMiddleware):
             botlog.callback(tg_id=event.from_user.id)
         else:
             text = event.text
-            if event.chat.type == "private" and text and not text.startswith("/"):
-                text = "[личное сообщение]"
+            if text and not text.startswith("/"):
+                text = "[сообщение]"
             botlog.message(text, chat_id=event.chat.id, tg_id=event.from_user.id)
         return await handler(event, data)
 

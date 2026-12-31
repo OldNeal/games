@@ -2,7 +2,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.logic import spy
 from app.logic.bunker_content import CATEGORIES, SPECIALS
-from app.logic.games import CONFIGS
+from app.logic.games import CONFIGS, WORD_GAMES
+from app.tg.text import word_games
 from app.role_metadata import ROLES
 from app.tg.buttons.base import BotIKB
 from app.tg.callback.games import CardsCall, GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
@@ -29,6 +30,9 @@ class GamesIKB(BotIKB):
             self.builder.button(text=text, callback_data=call)
 
         if screen == "input":
+            item = groups[group][1][key]
+            for index, label in enumerate(item.choices.values()):
+                add(label, f"pick{index}", key)
             add("🔩 Сбросить параметр", "default", key)
             add("↩️ К настройкам")
             return self.builder.adjust(1).as_markup()
@@ -100,6 +104,9 @@ class GamesIKB(BotIKB):
             self.builder.button(text="🛡 Бункер", callback_data=RoleCall(role="wiki_bunker"))
         if page != "wiki_spy":
             self.builder.button(text="🕵️ Шпион", callback_data=RoleCall(role="wiki_spy"))
+        for game, label in word_games.TITLES.items():
+            if page != f"wiki_{game}":
+                self.builder.button(text=label, callback_data=RoleCall(role=f"wiki_{game}"))
         if page == "wiki_mafia":
             self.builder.button(text="🎭 Роли Мафии", callback_data=RoleCall(role="list"))
         if page != "wiki":
@@ -123,6 +130,28 @@ class GamesIKB(BotIKB):
             call = PrivateGameCall(tg_id=self.tg_id, **data) if private else GameCall(**data)
             kb.button(text=text, callback_data=call)
 
+        if session.game in WORD_GAMES:
+            if private:
+                add("🚪 Выйти из партии", "leave")
+                return kb.adjust(1).as_markup()
+            add("🙋 Присоединиться", "join")
+            add("🚪 Выйти", "leave")
+            if state["status"] == "lobby":
+                add("▶️ Начать игру", "start")
+                kb.button(text="⚙️ Настройки", callback_data=SettingsCall(
+                    session=session.id, revision=state.get("config_revision", 0), group=next(iter(settings.GROUPS)),
+                ))
+            else:
+                if session.game == "crocodile":
+                    add("🔐 Моё слово", "secret")
+                else:
+                    pages = word_games.page_count(state)
+                    for page in range(pages):
+                        suffix = f" · {page + 1}/{pages}" if pages > 1 else ""
+                        add("🎭 Персонажи" + suffix, "secret", page)
+                if rules["allow_skip"]:
+                    add("⏭ Пропустить", "skip")
+            return kb.adjust(2).as_markup()
         if not private and state["status"] == "confirm":
             add("👍 Исключить", "confirm", 1)
             add("👎 Оставить", "confirm", 0)

@@ -44,6 +44,16 @@
       "name": "Настройки бункера",
       "emodzi": "⚙️",
       "description": "Настройки партии. Первый раунд всегда открывает профессию."
+    },
+    "crocodile": {
+      "name": "Настройки игры «Крокодил»",
+      "emodzi": "⚙️",
+      "description": "Правила партии в «Крокодиле»."
+    },
+    "whoami": {
+      "name": "Настройки игры «Кто я?»",
+      "emodzi": "⚙️",
+      "description": "Правила партии в игре «Кто я?»."
     }
   },
   "types": {
@@ -777,6 +787,159 @@
         "emodzi": "😨",
         "description": "Включить в карты персонажей. Всего характеристик с профессией должно хватать на все раунды.",
         "default_value": true
+      }
+    },
+    "crocodile": {
+      "score_limit": {
+        "name": "Очки для победы",
+        "group": "rules",
+        "emodzi": "🏆",
+        "description": "Сколько очков нужно набрать для победы.",
+        "default_value": 5,
+        "min_value": 1,
+        "max_value": 100
+      },
+      "title": {
+        "name": "Тайтл",
+        "group": "rules",
+        "emodzi": "📚",
+        "description": "Из какого тайтла выбирать слова для партии.",
+        "default_value": "all",
+        "choices": {
+          "all": "Все тайтлы",
+          "lotm": "Повелитель тайн"
+        }
+      },
+      "allow_skip": {
+        "name": "Пропуск слова",
+        "group": "rules",
+        "emodzi": "⏭",
+        "description": "Разрешить игрокам пропускать слова.",
+        "default_value": true
+      },
+      "skip_limit": {
+        "name": "Лимит пропусков",
+        "group": "rules",
+        "emodzi": "🔢",
+        "description": "Сколько раз каждый игрок может пропустить слово за партию. Ноль снимает ограничение.",
+        "default_value": 3,
+        "min_value": 0,
+        "max_value": 100,
+        "zero_label": "Без ограничений"
+      },
+      "start_access": {
+        "name": "Запуск партии",
+        "group": "rules",
+        "emodzi": "▶️",
+        "description": "Кто может запустить партию.",
+        "default_value": "creator",
+        "choices": {
+          "creator": "Создатель",
+          "admin": "Администраторы",
+          "managers": "Создатель и администраторы",
+          "players": "Участники",
+          "any": "Любой в группе"
+        }
+      },
+      "end_access": {
+        "name": "Завершение партии",
+        "group": "rules",
+        "emodzi": "⏹",
+        "description": "Кто может завершить партию.",
+        "default_value": "admin",
+        "choices": {
+          "creator": "Создатель",
+          "admin": "Администраторы",
+          "managers": "Создатель и администраторы",
+          "players": "Участники",
+          "any": "Любой в группе"
+        }
+      },
+      "check_clues": {
+        "name": "Проверка подсказок",
+        "group": "rules",
+        "emodzi": "🔍",
+        "description": "Проверять подсказки ведущего на нарушение правил.",
+        "default_value": true
+      },
+      "violation": {
+        "name": "Нарушение правил",
+        "group": "rules",
+        "emodzi": "⚠️",
+        "description": "Что делать при нарушении правил подсказок.",
+        "default_value": "change",
+        "choices": {
+          "change": "Сменить слово",
+          "warn": "Предупредить",
+          "penalty": "Снять очко"
+        }
+      }
+    },
+    "whoami": {
+      "score_limit": {
+        "name": "Очки для победы",
+        "group": "rules",
+        "emodzi": "🏆",
+        "description": "Сколько очков нужно набрать для победы.",
+        "default_value": 5,
+        "min_value": 1,
+        "max_value": 100
+      },
+      "title": {
+        "name": "Тайтл",
+        "group": "rules",
+        "emodzi": "📚",
+        "description": "Из какого тайтла выбирать персонажей для партии.",
+        "default_value": "all",
+        "choices": {
+          "all": "Все тайтлы",
+          "lotm": "Повелитель тайн"
+        }
+      },
+      "allow_skip": {
+        "name": "Пропуск персонажа",
+        "group": "rules",
+        "emodzi": "⏭",
+        "description": "Разрешить игрокам менять своего персонажа.",
+        "default_value": true
+      },
+      "skip_limit": {
+        "name": "Лимит пропусков",
+        "group": "rules",
+        "emodzi": "🔢",
+        "description": "Сколько раз каждый игрок может сменить персонажа за партию. Ноль снимает ограничение.",
+        "default_value": 3,
+        "min_value": 0,
+        "max_value": 100,
+        "zero_label": "Без ограничений"
+      },
+      "start_access": {
+        "name": "Запуск партии",
+        "group": "rules",
+        "emodzi": "▶️",
+        "description": "Кто может запустить партию.",
+        "default_value": "creator",
+        "choices": {
+          "creator": "Создатель",
+          "admin": "Администраторы",
+          "managers": "Создатель и администраторы",
+          "players": "Участники",
+          "any": "Любой в группе"
+        }
+      },
+      "end_access": {
+        "name": "Завершение партии",
+        "group": "rules",
+        "emodzi": "⏹",
+        "description": "Кто может завершить партию.",
+        "default_value": "admin",
+        "choices": {
+          "creator": "Создатель",
+          "admin": "Администраторы",
+          "managers": "Создатель и администраторы",
+          "players": "Участники",
+          "any": "Любой в группе"
+        }
       }
     }
   }

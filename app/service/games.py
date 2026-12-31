@@ -8,14 +8,15 @@ from aiogram.utils.deep_linking import create_start_link
 
 from app.exception.games import GameError, StaleBoardError
 from app.logging.base import botlog
-from app.logic import bunker, mafia, spy
+from app.logic import bunker, mafia, spy, word_games
 from app.logic.configuration import config
-from app.logic.games import CONFIGS, END, GamesLogic, now
+from app.logic.games import CONFIGS, END, WORD_GAMES, GamesLogic, now
 from app.service.base import BaseService
 from app.service.mutes import MafiaMutes
 from app.tg.buttons.games import GamesIKB, SPY_PAGE_SIZE
 from app.tg.callback.games import PrivateGameCall
 from app.tg.deep.games import JoinDeep
+from app.tg.text import word_games as word_text
 from app.tg.text.games import GamesText
 from app.validate.games import PartySession
 from app.validate.tg import AnswerBody
@@ -32,6 +33,7 @@ class GamesService(BaseService):
     reminder_times = {}
     last_words = {}
     end_requests = {}
+    word_parties = {}
     ready = asyncio.Event()
 
     async def command(self, name, args):
@@ -44,6 +46,17 @@ class GamesService(BaseService):
             await self.settings(args=args)
         elif name == "endgame":
             await self.request_endgame()
+        elif name == "score" or (name == "leave" and not dm):
+            row = self.word_parties.get((self.chat.id, self.thread_id))
+            if not row or self.message.sender_chat:
+                raise GameError("Откройте тему «Крокодила» или «Кто я?». Другие партии — /mygames в личке.")
+            if name == "leave":
+                await self.change(row.id, self.logic.word_command(row.id, self.thread_id, "leave"))
+            else:
+                async with self.locks.setdefault(row.id, asyncio.Lock()):
+                    current = self.word_parties.get((self.chat.id, self.thread_id))
+                    if current and current.id == row.id:
+                        await self.word_board(current)
         elif name == "start" and args.startswith("join_"):
             if not dm:
                 raise GameError("Вступить можно в личном чате с Амоном.")
@@ -66,12 +79,38 @@ class GamesService(BaseService):
                     if self.tg_id in row.participants]
             if not rows:
                 await self.answer([AnswerBody(text=(
-                    "🎭 Нет активных партий. Для старта — /mafia, /bunker или /spy в группе."
+                    "🎭 Нет активных партий. Выберите игру в /games."
                 ))])
             for row in rows:
                 await self.card(row, self.tg_id)
         else:
             await self.answer([AnswerBody(text=self.text.menu, reply_markup=self.IKB.menu())])
+
+    async def group_text(self, text):
+        if not self.ready.is_set() or self.message.sender_chat or not self.user or self.user.is_bot:
+            return
+        row = self.word_parties.get((self.chat.id, self.thread_id))
+        if row and word_games.matches(row.state, self.tg_id, text):
+            await self.change(row.id, self.logic.guess(row, text))
+
+    async def word_secret(self, call):
+        async with self.locks.setdefault(call.session, asyncio.Lock()):
+            row = self.word_parties.get((self.chat.id, self.thread_id))
+            if (not row or row.id != call.session or row.state["status"] != "playing"
+                    or row.state["phase"] != call.phase or row.state.get("board_message") != self.message.message_id):
+                raise GameError("Откройте последнее табло в теме партии.")
+            try:
+                text = word_text.secret(row.state, self.tg_id, call.target)
+            except ValueError as exc:
+                raise GameError(str(exc)) from exc
+            await self.callback.answer(text, show_alert=True, cache_time=0)
+
+    async def word_admin(self, row, action):
+        access = row.state["config"][f"{action}_access"]
+        if access == "admin" or (access == "managers" and self.tg_id != row.state["creator"]):
+            member = await self.bot.get_chat_member(row.chat_id, self.tg_id)
+            return member.status in ("creator", "administrator")
+        return False
 
     async def spy_page(self, call):
         if self.chat.type != "private" or call.tg_id != self.tg_id:
@@ -177,7 +216,7 @@ class GamesService(BaseService):
 
         entering = action in ("input", "json_input") and editor_id is None
         screen = action if entering or action == "json" else "show"
-        if args or action in ("toggle", "default", "reset", "reset_all"):
+        if args or action.startswith("pick") or action in ("toggle", "default", "reset", "reset_all"):
             if action == "input":
                 try:
                     item = groups[group][1][call.key]
@@ -312,6 +351,11 @@ class GamesService(BaseService):
     async def request_endgame(self):
         if self.chat.type == "private" or self.message.sender_chat:
             raise GameError("Отправьте /endgame от своего имени в теме партии.")
+        word_row = self.word_parties.get((self.chat.id, self.thread_id))
+        if word_row:
+            admin = await self.word_admin(word_row, "end")
+            await self.change(word_row.id, self.logic.word_command(word_row.id, self.thread_id, "end", admin))
+            return
         await self.require_admin(self.chat.id)
         row = next((row for row in await self.logic.active()
                     if (row.chat_id, row.thread_id) == (self.chat.id, self.thread_id)), None)
@@ -352,6 +396,8 @@ class GamesService(BaseService):
             raise GameError("Идёт восстановление партий.")
         if call.action == "end":
             return await self.confirm_endgame(call)
+        if call.action == "secret":
+            return await self.word_secret(call)
         if call.action == "selected" and self.chat.type == "private":
             return await self.callback.answer("🔒 Ход уже принят. Изменить или отменить его нельзя.")
         if call.action == "cancel":
@@ -368,8 +414,13 @@ class GamesService(BaseService):
             await self.callback.answer("✅ Настройки набора обновлены")
             return
         private_ballot = call.action == "vote" and self.chat.type == "private"
+        admin = False
+        if call.action == "start":
+            row = self.word_parties.get((self.chat.id, self.thread_id))
+            if row and row.id == call.session:
+                admin = await self.word_admin(row, "start")
         try:
-            await self.change(call.session, self.logic.action(call, self.thread_id, self.message.message_id),
+            await self.change(call.session, self.logic.action(call, self.thread_id, self.message.message_id, admin),
                               private_vote=call if private_ballot else None)
         except StaleBoardError:
             await self.clear_buttons(self.chat.id, self.message.message_id)
@@ -385,6 +436,16 @@ class GamesService(BaseService):
     @classmethod
     def schedule(cls, row):
         cls.mutes.track(row)
+        if row.game in WORD_GAMES:
+            topic = (row.chat_id, row.thread_id)
+            current = cls.word_parties.get(topic)
+            if current and (current.id, current.version) > (row.id, row.version):
+                return
+            if row.state["status"] in END:
+                cls.word_parties.pop(topic, None)
+            else:
+                cls.word_parties[topic] = row
+            return
         if row.state["status"] in END:
             cls.deadlines.pop(row.id, None)
             cls.reminders.pop(row.id, None)
@@ -487,7 +548,7 @@ class GamesService(BaseService):
         return await self.answer([body], chat_id=row.chat_id, thread_id=row.thread_id, message_id=message_id)
 
     async def lobby(self, row, restored=False):
-        url = await JoinDeep.url(self.bot, row)
+        url = None if row.game in WORD_GAMES else await JoinDeep.url(self.bot, row)
         body = AnswerBody(text=self.text.lobby(row, now()), reply_markup=self.IKB.controls(row, join_url=url))
         if row.state.get("message"):
             try:
@@ -510,6 +571,21 @@ class GamesService(BaseService):
             )
         except TelegramAPIError:
             botlog.logger.warning("Не удалось закрепить набор", session_id=row.id)
+
+    async def word_board(self, row, events=()):
+        state = row.state
+        active = state["status"] == "playing"
+        pages = list(word_text.boards(state, events))
+        for page in pages[:-1]:
+            await self.group(row, AnswerBody(text=page))
+        markup = self.IKB.controls(row) if active else None
+        [sent] = await self.group(row, AnswerBody(text=pages[-1], reply_markup=markup))
+        previous = state.get("board_message")
+        if active:
+            state["board_message"] = sent.message_id
+            self.schedule(await self.logic.save(row))
+        if previous and previous != sent.message_id:
+            await self.clear_buttons(row.chat_id, previous)
 
     async def board(self, row, closed=None):
         state = row.state
@@ -587,6 +663,9 @@ class GamesService(BaseService):
                 public.append(text)
             else:
                 await self.private(event["to"], AnswerBody(text=f"<b>{escape(state['title'])}</b>\n{text}"))
+        if row.game in WORD_GAMES and status != "lobby":
+            await self.word_board(row, public)
+            return
         batch = []
         for line in public:
             if batch and sum(map(len, batch)) + len(batch) + len(line) > 4000:
