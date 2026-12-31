@@ -2,7 +2,7 @@
 
 import random
 
-from app.logic.bunker_config import SETTINGS
+from app.logic.bunker_config import GROUPS, SETTINGS, enabled_specials
 
 CATEGORIES = {
     "profession": "Профессия",
@@ -11,8 +11,8 @@ CATEGORIES = {
     )},
 }
 SPECIALS = {
-    key: SETTINGS[f"special_{key}"].name
-    for key in ("inspect", "swap", "reveal", "shield")
+    key.removeprefix("special_"): item.name
+    for key, item in GROUPS["specials"][1].items()
 }
 
 TESTS = {
@@ -797,6 +797,12 @@ def _test(professions):
     return random.choice(candidates)
 
 
+def replacement(state, category):
+    used = {p["profile"][category] for p in state["players"].values()}
+    pool = _pool(TRAITS[category], state["config"]["tone"])
+    return random.choice([value for value in pool if value not in used])
+
+
 def deal(count, rules):
     tone = rules["tone"]
     professions = random.sample(_pool(PROFESSIONS, tone), count)
@@ -808,11 +814,11 @@ def deal(count, rules):
         for profile, value in zip(profiles, values, strict=True):
             profile[key] = value
 
-    actions = [key for key in SPECIALS if rules[f"special_{key}"]]
+    actions = enabled_specials(rules)
     return {
         "disaster": random.choice(_pool(DISASTERS, rules["disaster_mode"])),
         "shelter": [random.choice(options) for options in SHELTER],
         "profiles": profiles,
-        "specials": random.choices(actions, k=count) if rules["specials"] else [None] * count,
+        "specials": random.choices(actions, k=count) if rules["specials"] and actions else [None] * count,
         "test": _test(professions),
     }

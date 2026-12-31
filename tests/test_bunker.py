@@ -147,6 +147,57 @@ class BunkerTests(unittest.TestCase):
         for player in state["players"].values():
             self.assertNotIn(state["category"], player["revealed"])
 
+    def test_guard_and_double_vote(self):
+        state = game(rounds=1, reveal_mode="random", secret_vote=True)
+        state["players"]["1"]["special"] = "guard"
+        state["players"]["2"]["special"] = "boost"
+        act(state, 1, "special", 4)
+        act(state, 2, "special", 2)
+        self.assertTrue(state["players"]["4"]["shield"])
+        self.assertFalse(bunker.targets(state, 1))
+        timeout(state)
+        self.assertNotIn(4, state["candidates"])
+        act(state, 2, "vote", 1)
+        act(state, 1, "vote", 2)
+        act(state, 3, "vote", 2)
+        timeout(state)
+        self.assertEqual(state["results"][-1]["counts"], {"1": 2, "2": 2, "3": 0})
+        self.assertEqual(state["status"], "defense")
+        timeout(state)
+        act(state, 2, "vote", 1)
+        timeout(state)
+        self.assertEqual(state["results"][-1]["counts"]["1"], 1)
+
+    def test_peek_is_private_and_reroll_preserves_reveals(self):
+        state = game(reveal_mode="random")
+        players = state["players"]
+        players["1"]["special"] = "peek"
+        players["2"]["special"] = "reroll"
+        act(state, 1, "special", 3)
+        private = [event for event in state["events"] if event["to"] is not None]
+        self.assertEqual([event["to"] for event in private], [1])
+        self.assertEqual(players["3"]["revealed"], ["profession"])
+        self.assertNotIn(private[0]["text"], state["history"]["1"])
+        before = players["2"]["profile"].copy()
+        act(state, 2, "special", 2)
+        after = players["2"]["profile"]
+        changed = [key for key in before if before[key] != after[key]]
+        self.assertEqual(len(changed), 1)
+        key = changed[0]
+        self.assertNotIn(key, players["2"]["revealed"])
+        self.assertEqual(len({p["profile"][key] for p in players.values()}), len(players))
+
+    def test_scout_retains_early_reveals(self):
+        state = game(rounds=5, reveal_mode="random")
+        state["players"]["1"]["special"] = "scout"
+        state["players"]["2"]["special"] = "scout"
+        act(state, 1, "special", 1)
+        act(state, 2, "special", 2)
+        self.assertEqual(state["shelter"], state["_shelter"][:3])
+        timeout(state)
+        self.assertEqual(state["round"], 2)
+        self.assertEqual(state["shelter"], state["_shelter"][:3])
+
     def test_final_test_failure(self):
         state = game(rounds=1, reveal_mode="random", progressive_shelter=False)
         self.assertEqual(len(state["shelter"]), 5)

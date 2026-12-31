@@ -44,6 +44,8 @@ def card(state, uid):
         lines.append("🚪 Вас изгнали.")
     elif player.get("shield"):
         lines.append("🛡 Вы защищены от изгнания в этом раунде.")
+    if player.get("double_vote") and player["alive"]:
+        lines.append("⚖️ Ваш голос в ближайшем голосовании считается за два.")
     targets = []
     if status == "reveal" and player["alive"]:
         choice = state["pending"].get(str(uid))
@@ -167,7 +169,8 @@ def board(state, duration, closed=None):
         if not rules["secret_vote"]:
             for uid, target in state["votes"].items():
                 choice = names[target] if target else "воздержался"
-                lines.append(f"{names[int(uid)]} → {choice}")
+                weight = " ×2" if target and players[uid].get("double_vote") else ""
+                lines.append(f"{names[int(uid)]} → {choice}{weight}")
 
     if rules["final_test"] and not (state["round"] == 1 and status == "reveal"):
         test = state["_test"]

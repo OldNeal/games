@@ -15,7 +15,20 @@ def new_party_config(inherited):
 
 
 def config(state):
-    return state.get("config", DEFAULTS)
+    rules = state.get("config", DEFAULTS)
+    if state.get("status") == "lobby" and not DEFAULTS.keys() <= rules.keys():
+        return new_party_config(rules)
+    return rules
+
+
+def enabled_specials(rules):
+    actions = [key.removeprefix("special_") for key in GROUPS["specials"][1]
+               if rules.get(key, DEFAULTS[key])]
+    if not rules["progressive_shelter"] or rules["rounds"] == 1:
+        actions = [key for key in actions if key != "scout"]
+    if not any(rules[key] for key in GROUPS["categories"][1]):
+        actions = [key for key in actions if key not in ("inspect", "swap", "reveal", "peek", "reroll")]
+    return actions
 
 
 def updated(current, changes):
@@ -36,6 +49,6 @@ def updated(current, changes):
         raise ValueError("Минимум игроков превышает максимум.")
     if sum(values[key] for key in GROUPS["categories"][1]) + 1 < values["rounds"]:
         raise ValueError("Включите больше характеристик или сократите число раундов.")
-    if values["specials"] and not any(values[key] for key in GROUPS["specials"][1]):
-        raise ValueError("Включите хотя бы одно особое действие или отключите их все в правилах.")
+    if values["specials"] and not enabled_specials(values):
+        raise ValueError("Для этих правил нет доступных особых действий. Включите другое действие или отключите их в правилах.")
     return values

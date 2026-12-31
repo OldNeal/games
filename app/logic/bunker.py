@@ -4,7 +4,7 @@ import random
 from collections import Counter
 
 from app.logic.bunker_config import DEFAULTS, updated
-from app.logic.bunker_content import CATEGORIES, SPECIALS, deal
+from app.logic.bunker_content import CATEGORIES, SPECIALS, deal, replacement
 
 ACTIVE = ("lobby", "reveal", "discussion", "vote", "defense")
 
@@ -130,7 +130,7 @@ def _next_round(s, now):
     s["round"] += 1
     number = s["round"]
     features = s["_shelter"]
-    visible = (len(features) * number + rounds - 1) // rounds
+    visible = max(len(s["shelter"]), (len(features) * number + rounds - 1) // rounds)
     s["shelter"] = features[:visible] if rules["progressive_shelter"] else features.copy()
     for player in s["players"].values():
         player["shield"] = False
@@ -202,9 +202,19 @@ def _special_targets(s, uid, player):
     special = player["special"]
     if not player["alive"] or not special or not s["config"]["specials"]:
         return []
-    if special == "shield":
+    if special in ("shield", "guard"):
         available = sum(not p["shield"] for p in s["players"].values() if p["alive"])
-        return [uid] if available > s["round_votes"] else []
+        if available <= s["round_votes"]:
+            return []
+        if special == "shield":
+            return [uid]
+        return [other for other in _alive(s) if other != uid and not s["players"][str(other)]["shield"]]
+    if special == "boost":
+        return [uid] if s["round_votes"] else []
+    if special == "scout":
+        return [uid] if len(s["shelter"]) < len(s["_shelter"]) else []
+    if special == "reroll":
+        return [uid] if _hidden(player) else []
     if special == "reveal":
         return [uid] if _extra_choices(s, player) else []
     choices = []
@@ -212,7 +222,9 @@ def _special_targets(s, uid, player):
         if other == uid:
             continue
         target = s["players"][str(other)]
-        if special == "inspect" and _extra_choices(s, target):
+        if special == "peek" and _hidden(target):
+            choices.append(other)
+        elif special == "inspect" and _extra_choices(s, target):
             choices.append(other)
         elif special == "swap" and set(_hidden(player)).intersection(_hidden(target)):
             choices.append(other)
@@ -243,17 +255,36 @@ def _special(s, uid, target):
     other = s["players"][str(target)]
     special = player["special"]
     player["special"] = None
+    s["card_updates"].append(uid)
     _emit(s, f"⚡ {player['name']} · {SPECIALS[special]}")
     if special == "shield":
         player["shield"] = True
+    elif special == "guard":
+        other["shield"] = True
+        s["card_updates"].append(target)
+        _emit(s, f"🛡 {other['name']} под защитой до конца раунда.")
+    elif special == "boost":
+        player["double_vote"] = True
+    elif special == "scout":
+        detail = s["_shelter"][len(s["shelter"])]
+        s["shelter"].append(detail)
+        _emit(s, f"🔦 {detail}")
+    elif special == "peek":
+        category = random.choice(_hidden(other))
+        text = f"👁 {other['name']} · {CATEGORIES[category]} — {other['profile'][category]}"
+        s["events"].append({"text": text, "to": uid})
+    elif special == "reroll":
+        category = random.choice(_hidden(player))
+        player["profile"][category] = replacement(s, category)
+        s["events"].append({"text": f"🎲 Изменена характеристика «{CATEGORIES[category]}».", "to": uid})
     elif special == "swap":
         common = [key for key in _hidden(player) if key in _hidden(other)]
         category = random.choice(common)
         mine, theirs = player["profile"], other["profile"]
         mine[category], theirs[category] = theirs[category], mine[category]
-        s["card_updates"].extend([uid, target])
+        s["card_updates"].append(target)
         _emit(s, f"🔄 {CATEGORIES[category]} · {player['name']} ↔ {other['name']}")
-    else:
+    elif special in ("inspect", "reveal"):
         _reveal(s, target, random.choice(_extra_choices(s, other)))
 
 
@@ -310,8 +341,13 @@ def _resolve(s, now):
     exiles = Counter()
     for key, target in s["votes"].items():
         if target:
-            ballot = counts if s["players"][key]["alive"] else exiles
-            ballot[target] += 1
+            player = s["players"][key]
+            if player["alive"]:
+                counts[target] += 2 if player.get("double_vote") else 1
+            else:
+                exiles[target] += 1
+    for player in s["players"].values():
+        player.pop("double_vote", None)
     if exiles:
         leaders = [target for target in exiles if exiles[target] == max(exiles.values())]
         if len(leaders) == 1:

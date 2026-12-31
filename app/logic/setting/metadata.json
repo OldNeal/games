@@ -619,6 +619,41 @@
         "description": "Получите защиту от изгнания в текущем раунде.",
         "default_value": true
       },
+      "special_guard": {
+        "name": "Прикрытие",
+        "group": "specials",
+        "emodzi": "🤝",
+        "description": "Защитите другого игрока от изгнания до конца раунда.",
+        "default_value": true
+      },
+      "special_boost": {
+        "name": "Двойной голос",
+        "group": "specials",
+        "emodzi": "⚖️",
+        "description": "Ваш голос засчитают дважды в ближайшем голосовании этого раунда. При переголосовании действует обычный голос.",
+        "default_value": true
+      },
+      "special_peek": {
+        "name": "Подсматривание",
+        "group": "specials",
+        "emodzi": "👁",
+        "description": "Узнайте в личке одну случайную скрытую характеристику другого игрока.",
+        "default_value": true
+      },
+      "special_reroll": {
+        "name": "Замена",
+        "group": "specials",
+        "emodzi": "🎲",
+        "description": "Замените одну случайную скрытую характеристику своей карточки на новую из той же категории.",
+        "default_value": true
+      },
+      "special_scout": {
+        "name": "Осмотр убежища",
+        "group": "specials",
+        "emodzi": "🔦",
+        "description": "Досрочно откройте для всех следующую подробность об убежище. Требует постепенного раскрытия и нескольких раундов.",
+        "default_value": true
+      },
       "reminder_seconds": {
         "name": "Напоминание, сек.",
         "group": "timers",
