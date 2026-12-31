@@ -238,7 +238,14 @@ class GamesLogic(BaseLogic):
                     raise StaleBoardError("Это голосование устарело. Используйте последнее табло.")
             if call.phase != state["phase"]:
                 raise GameError("Эта кнопка устарела.")
-            if row.game in WORD_GAMES:
+            if call.action == "cancel_lobby":
+                if (dm or state["status"] != "lobby" or message_id != state.get("message")
+                        or call.target != state["creator"]):
+                    raise GameError("Набор завершён или кнопка устарела.")
+                if uid != state["creator"] and not admin:
+                    raise GameError("Отменить набор могут создатель партии и администраторы группы.")
+                RULES[row.game].cancel(state)
+            elif row.game in WORD_GAMES:
                 if dm and call.action != "leave":
                     raise GameError("Откройте тему партии.")
                 source = "message" if state["status"] == "lobby" else "board_message"

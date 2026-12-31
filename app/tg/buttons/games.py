@@ -130,6 +130,12 @@ class GamesIKB(BotIKB):
             call = PrivateGameCall(tg_id=self.tg_id, **data) if private else GameCall(**data)
             kb.button(text=text, callback_data=call)
 
+        def lobby_settings():
+            kb.button(text=f"{settings.TYPE_INFO.emodzi} Настройки", callback_data=SettingsCall(
+                session=session.id, revision=state.get("config_revision", 0), group=next(iter(settings.GROUPS)),
+            ))
+            add("🛑 Отменить набор", "cancel_lobby", state["creator"])
+
         if session.game in WORD_GAMES:
             if private:
                 add("🚪 Выйти из партии", "leave")
@@ -138,9 +144,8 @@ class GamesIKB(BotIKB):
             add("🚪 Выйти", "leave")
             if state["status"] == "lobby":
                 add("▶️ Начать игру", "start")
-                kb.button(text="⚙️ Настройки", callback_data=SettingsCall(
-                    session=session.id, revision=state.get("config_revision", 0), group=next(iter(settings.GROUPS)),
-                ))
+                lobby_settings()
+                return kb.adjust(2, 2, 1).as_markup()
             else:
                 if session.game == "crocodile":
                     add("🔐 Моё слово", "secret")
@@ -163,9 +168,7 @@ class GamesIKB(BotIKB):
             if not state.get("manual_lobby"):
                 add("⏱ Продлить на 3 минуты", "extend")
             add("▶️ Включить таймер" if state.get("manual_lobby") else "⏸ Отключить автостарт", "manual")
-            kb.button(text=f"{settings.TYPE_INFO.emodzi} Настройки", callback_data=SettingsCall(
-                session=session.id, revision=state.get("config_revision", 0), group=next(iter(settings.GROUPS)),
-            ))
+            lobby_settings()
             return kb.adjust(1).as_markup()
         if session.game == "spy":
             return self.spy_controls(state, add, private, private_url, page)

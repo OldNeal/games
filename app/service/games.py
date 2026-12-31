@@ -105,11 +105,14 @@ class GamesService(BaseService):
                 raise GameError(str(exc)) from exc
             await self.callback.answer(text, show_alert=True, cache_time=0)
 
+    async def is_admin(self, chat_id):
+        member = await self.bot.get_chat_member(chat_id, self.tg_id)
+        return member.status in ("creator", "administrator")
+
     async def word_admin(self, row, action):
         access = row.state["config"][f"{action}_access"]
         if access == "admin" or (access == "managers" and self.tg_id != row.state["creator"]):
-            member = await self.bot.get_chat_member(row.chat_id, self.tg_id)
-            return member.status in ("creator", "administrator")
+            return await self.is_admin(row.chat_id)
         return False
 
     async def spy_page(self, call):
@@ -189,8 +192,7 @@ class GamesService(BaseService):
                 await state.clear()
             raise GameError("Настройки доступны только во время набора.")
         if self.tg_id != row.state["creator"]:
-            member = await self.bot.get_chat_member(self.chat.id, self.tg_id)
-            if member.status not in ("creator", "administrator"):
+            if not await self.is_admin(self.chat.id):
                 if state:
                     await state.clear()
                 raise GameError("Настройки доступны создателю партии и администраторам.")
@@ -344,8 +346,7 @@ class GamesService(BaseService):
         await self.answer([AnswerBody(text=f"✅ Доставлено · {delivered} из {len(recipients)}")])
 
     async def require_admin(self, chat_id):
-        member = await self.bot.get_chat_member(chat_id, self.tg_id)
-        if member.status not in ("creator", "administrator"):
+        if not await self.is_admin(chat_id):
             raise GameError("Завершить партию может только администратор группы.")
 
     async def request_endgame(self):
@@ -415,7 +416,9 @@ class GamesService(BaseService):
             return
         private_ballot = call.action == "vote" and self.chat.type == "private"
         admin = False
-        if call.action == "start":
+        if call.action == "cancel_lobby" and self.chat.type != "private" and self.tg_id != call.target:
+            admin = await self.is_admin(self.chat.id)
+        elif call.action == "start":
             row = self.word_parties.get((self.chat.id, self.thread_id))
             if row and row.id == call.session:
                 admin = await self.word_admin(row, "start")
@@ -426,7 +429,9 @@ class GamesService(BaseService):
             await self.clear_buttons(self.chat.id, self.message.message_id)
             raise
         if not private_ballot:
-            if call.action == "confirm":
+            if call.action == "cancel_lobby":
+                await self.callback.answer("🛑 Набор отменён")
+            elif call.action == "confirm":
                 await self.callback.answer("👍 Исключить" if call.target else "👎 Оставить")
             elif call.action == "vote":
                 await self.callback.answer("🤚 Вы воздержались" if call.target == 0 else "🗳 Голос принят")

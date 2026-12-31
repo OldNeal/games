@@ -681,8 +681,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_settings_editor_and_json(self):
         await self.command(1, "mafia")
         markup = self.bot.send_message.await_args.kwargs["reply_markup"]
-        button = markup.inline_keyboard[-1][0]
-        self.assertEqual(button.text, "⚙️ Настройки")
+        self.assertIn("⚙️ Настройки", [b.text for line in markup.inline_keyboard for b in line])
         with patch.object(client, "game_sessions", side_effect=lambda: [GameSession.model_validate(self.row)]):
             await self.command(1, "settings", '{"night_seconds": 90, "early_start": false}')
             self.assertEqual(self.row["state"]["config"]["night_seconds"], 90)
@@ -764,6 +763,34 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                 msg = self.message(uid).model_copy(update={"message_thread_id": thread, "text": str(value)})
                 await dp.feed_update(self.bot, Update(update_id=index, message=msg))
                 self.assertEqual(self.row["state"]["config"]["night_seconds"], expected)
+
+    async def test_creator_and_admin_can_cancel_lobby(self):
+        for game in ("mafia", "bunker", "spy", "crocodile", "whoami"):
+            with self.subTest(game=game):
+                await self.command(1, game)
+                markup = self.bot.send_message.await_args.kwargs["reply_markup"]
+                button = next(b for line in markup.inline_keyboard for b in line if "Отменить набор" in b.text)
+                self.bot.get_chat_member.return_value = Obj(status="member")
+                self.assertIn("создатель", await self.press(2, button.callback_data, 7))
+                self.assertIn("устарела", await self.press(1, button.callback_data, 8))
+                self.assertEqual(self.row["state"]["status"], "lobby")
+                self.assertIn("Набор отменён", await self.press(1, button.callback_data, 7))
+                self.assertEqual(self.row["state"]["status"], "cancelled")
+                self.assertNotIn(11, GamesService.deadlines)
+                self.assertNotIn((-20, 12), GamesService.word_parties)
+                self.bot.unpin_chat_message.assert_awaited_with(chat_id=-20, message_id=7)
+                self.bot.edit_message_reply_markup.assert_awaited_with(chat_id=-20, message_id=7)
+                await self.command(1, game)
+                self.bot.get_chat_member.return_value = Obj(status="administrator")
+                self.assertIn("Набор отменён", await self.press(2, button.callback_data, 7))
+                self.assertEqual(self.row["state"]["status"], "cancelled")
+
+    async def test_lobby_cancel_button_expires_at_start(self):
+        await self.start_words("whoami")
+        self.assertIn("устарела", await self.click(1, "cancel_lobby", 0, target=1))
+        self.bot.get_chat_member.return_value = Obj(status="creator")
+        self.assertIn("устарела", await self.click(2, "cancel_lobby", 0, target=1))
+        self.assertEqual(self.row["state"]["status"], "playing")
 
     async def test_cancel_unpins_only_lobby(self):
         await self.command(1, "mafia")
