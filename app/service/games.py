@@ -8,15 +8,16 @@ from aiogram.utils.deep_linking import create_start_link
 
 from app.exception.games import GameError, StaleBoardError
 from app.logging.base import botlog
-from app.logic import bunker, mafia
+from app.logic import bunker, mafia, spy
 from app.logic.configuration import config
 from app.logic.games import CONFIGS, END, GamesLogic, now
 from app.service.base import BaseService
 from app.service.mutes import MafiaMutes
-from app.tg.buttons.games import GamesIKB
+from app.tg.buttons.games import GamesIKB, SPY_PAGE_SIZE
 from app.tg.callback.games import PrivateGameCall
 from app.tg.deep.games import JoinDeep
 from app.tg.text.games import GamesText
+from app.validate.games import PartySession
 from app.validate.tg import AnswerBody
 
 
@@ -65,12 +66,33 @@ class GamesService(BaseService):
                     if self.tg_id in row.participants]
             if not rows:
                 await self.answer([AnswerBody(text=(
-                    "🎭 Нет активных партий. Для старта — /mafia или /bunker в группе."
+                    "🎭 Нет активных партий. Для старта — /mafia, /bunker или /spy в группе."
                 ))])
             for row in rows:
                 await self.card(row, self.tg_id)
         else:
             await self.answer([AnswerBody(text=self.text.menu, reply_markup=self.IKB.menu())])
+
+    async def spy_page(self, call):
+        if self.chat.type != "private" or call.tg_id != self.tg_id:
+            raise GameError("Откройте свою карточку через /mygames.")
+        async with self.locks.setdefault(call.session, asyncio.Lock()):
+            data = await self.logic.client.game_session(call.session)
+            row = PartySession.model_validate(data, from_attributes=True)
+            state = row.state
+            if (row.game != "spy" or state["phase"] != call.phase
+                    or state["deadline"] <= now() or not spy.can_guess(state, self.tg_id)
+                    or not 0 <= call.target * SPY_PAGE_SIZE < len(state["locations"])):
+                raise GameError("Карточка устарела. Откройте /mygames.")
+            markup = self.IKB.controls(row, private=True, page=call.target)
+            try:
+                await self.bot.edit_message_reply_markup(
+                    chat_id=self.tg_id, message_id=self.message.message_id, reply_markup=markup,
+                )
+            except TelegramBadRequest as exc:
+                if "not modified" not in str(exc):
+                    raise
+            await self.callback.answer("Выберите локацию")
 
     async def bunker_cards(self, call):
         async with self.locks.setdefault(call.session, asyncio.Lock()):
@@ -496,7 +518,7 @@ class GamesService(BaseService):
         targets = row.players if state["status"] == "day" else []
         if closed:
             markup = None
-        elif row.game == "bunker":
+        elif row.game in ("bunker", "spy"):
             url = await create_start_link(self.bot, "mygames")
             markup = self.IKB.controls(row, private_url=url)
         else:
@@ -573,6 +595,16 @@ class GamesService(BaseService):
             batch.append(line)
         if batch:
             await self.group(row, AnswerBody(text="\n".join(batch)))
+        if row.game == "spy" and status != "lobby":
+            if state.get("board_message") and (status in END or state.get("board_phase") != state["phase"]):
+                await self.clear_buttons(row.chat_id, state["board_message"])
+            if status not in END:
+                await self.board(row)
+                if restored or before == "lobby":
+                    await asyncio.gather(*(self.card(row, uid) for uid in row.participants))
+                elif before != status and spy.can_guess(state, state["spy"]):
+                    await self.card(row, state["spy"])
+                return
         if row.game == "bunker" and status != "lobby":
             await self.bunker_phase(row, before, restored)
             if status != "finished":

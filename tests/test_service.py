@@ -126,6 +126,61 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         await send(2, 12)
         self.assertEqual(self.bot.restrict_chat_member.await_count, 2)
 
+    async def start_spy(self):
+        await self.command(1, "spy")
+        self.assertEqual(self.row["game"], "spy")
+        with patch.object(client, "game_sessions", side_effect=lambda: [GameSession.model_validate(self.row)]):
+            await self.command(1, "settings", '{"discussion_seconds": 180}')
+        self.assertEqual(self.row["state"]["config"]["discussion_seconds"], 180)
+        invite = "join_11_" + self.row["state"]["invite"]
+        for uid in range(1, 5):
+            await self.command(uid, "start", invite, True)
+        self.bot.send_message.reset_mock()
+        await self.click(1, "start", 0)
+        state = self.row["state"]
+        self.assertEqual(state["status"], "discussion")
+        self.assertEqual(state["deadline"], 1180)
+        sent = {c.args[0]: c for c in self.bot.send_message.await_args_list}
+        self.assertEqual(set(sent), {-20, 1, 2, 3, 4})
+        self.assertNotIn(state["location"], sent[-20].args[1])
+        for uid in range(1, 5):
+            buttons = sent[uid].kwargs["reply_markup"].inline_keyboard
+            actions = [PrivateGameCall.unpack(b.callback_data).action for line in buttons for b in line]
+            self.assertEqual("guess" in actions, uid == state["spy"])
+        return state
+
+    async def test_spy_private_guess(self):
+        state = await self.start_spy()
+        uid = state["spy"]
+        target = state["locations"].index(state["location"])
+        await self.click(uid, "guess", state["phase"], target)
+        await self.click(uid % 4 + 1, "guess", state["phase"], target, dm=True)
+        self.assertEqual(self.row["state"]["status"], "discussion")
+        await self.click(uid, "locations", state["phase"], 1, dm=True)
+        page = self.bot.edit_message_reply_markup.await_args.kwargs
+        self.assertEqual(page["chat_id"], uid)
+        self.assertEqual(page["reply_markup"].inline_keyboard[0][0].text, state["locations"][8])
+        await self.click(uid, "guess", state["phase"], target, dm=True)
+        self.assertEqual(self.row["state"]["winner"], "spy")
+        self.assertIn(state["location"], self.bot.send_message.await_args.args[1])
+        self.assertNotIn(11, GamesService.deadlines)
+
+    async def test_spy_public_vote(self):
+        state = await self.start_spy()
+        service = GamesService(self.bot)
+        with patch.object(games, "now", return_value=1180), patch("app.service.games.now", return_value=1180):
+            await service.change(11, service.logic.expire(11))
+            vote = self.row["state"]
+            self.assertEqual(vote["status"], "vote")
+            uid = vote["spy"]
+            await self.click(uid, "guess", state["phase"], 0, dm=True)
+            await self.click(uid, "vote", vote["phase"], uid % 4 + 1, message_id=999)
+            self.assertEqual(self.row["state"]["votes"], {})
+            for player in range(1, 5):
+                await self.click(player, "vote", vote["phase"], uid if player != uid else uid % 4 + 1)
+        self.assertEqual(self.row["state"]["winner"], "town")
+        self.assertIn(state["location"], self.bot.send_message.await_args.args[1])
+
     async def test_bunker_party(self):
         await self.command(1, "bunker")
         self.assertEqual(self.row["game"], "bunker")

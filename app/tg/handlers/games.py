@@ -64,6 +64,11 @@ async def history(callback: CallbackQuery, callback_data: HistoryCall, service: 
     await service.history(callback_data)
 
 
+@games_router.callback_query(PrivateGameCall.filter(F.action == "locations"))
+async def spy_page(callback: CallbackQuery, callback_data: PrivateGameCall, service: GamesService):
+    await service.spy_page(callback_data)
+
+
 @games_router.callback_query(GameCall.filter())
 @games_router.callback_query(PrivateGameCall.filter())
 async def action(callback: CallbackQuery, callback_data: GameCall, service: GamesService):

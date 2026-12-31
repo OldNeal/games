@@ -4,12 +4,12 @@ from uuid import uuid4
 
 from app.exception.base import CoreError
 from app.exception.games import GameError, StaleBoardError
-from app.logic import bunker, bunker_config, configuration, mafia
+from app.logic import bunker, bunker_config, configuration, mafia, spy, spy_config
 from app.logic.base import BaseLogic
 from app.validate.games import PartySession
 
-RULES = {"mafia": mafia, "bunker": bunker}
-CONFIGS = {"mafia": configuration, "bunker": bunker_config}
+RULES = {"mafia": mafia, "bunker": bunker, "spy": spy}
+CONFIGS = {"mafia": configuration, "bunker": bunker_config, "spy": spy_config}
 MANUAL_LOBBY_DEADLINE = 2**31 - 1
 LOBBY_EXTENSION_SECONDS = 180
 MAX_DOWNTIME = 86400
@@ -48,7 +48,7 @@ class GamesLogic(BaseLogic):
         await self.client.game_account(self.tg_id)
         state = RULES[game].new(self.tg_id, now())
         state["invite"] = secrets.token_hex(10)
-        state["title"] = self.chat.title or ("Бункер" if game == "bunker" else "Мафия")
+        state["title"] = self.chat.title or {"bunker": "Бункер", "mafia": "Мафия", "spy": "Шпион"}[game]
         row = await self.client.game_session_create(self.chat.id, thread_id, game, state)
         row.state["config"] = CONFIGS[game].new_party_config(row.state["config"])
         return PartySession.model_validate(row, from_attributes=True)
@@ -186,6 +186,10 @@ class GamesLogic(BaseLogic):
                 if uid != state["creator"]:
                     raise GameError("Начать досрочно может только создатель.")
                 RULES[row.game].start(state, now())
+            elif row.game == "spy":
+                if call.action != ("guess" if dm else "vote"):
+                    raise GameError("Голосуйте в группе, а локацию выбирайте в личке.")
+                spy.act(state, uid, call.action, call.target, now())
             elif row.game == "bunker":
                 if call.action == "vote":
                     if dm != state["config"]["secret_vote"]:

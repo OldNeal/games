@@ -2,10 +2,11 @@ import json
 from collections import Counter
 from html import escape
 
-from app.logic import bunker_config, configuration, mafia
+from app.logic import mafia
 from app.logic.configuration import DEFAULTS, config
+from app.logic.games import CONFIGS
 from app.role_metadata import ROLE_METADATA, ROLES
-from app.tg.text import bunker
+from app.tg.text import bunker, spy
 
 
 class GamesText:
@@ -17,7 +18,10 @@ class GamesText:
         "🛡 <b>Бункер</b>\n"
         "После катастрофы вы вместе ищете убежище. Мест хватит не всем. "
         "Раскрывайте характеристики персонажей и решайте, кто попадёт в бункер.\n\n"
-        "📣 /mafia или /bunker — собрать игроков в группе\n"
+        "🕵️ <b>Шпион</b>\n"
+        "Все, кроме шпиона, знают, где находятся. Задавайте друг другу вопросы и вычислите его, "
+        "пока он не догадался, что это за место.\n\n"
+        "📣 /mafia, /bunker или /spy — собрать игроков в группе\n"
         "⚙️ /settings — настроить партию во время набора\n"
         "🎭 /roles — узнать способности ролей\n"
         "🎴 /mygames — открыть карточку и сделать ход в личке\n"
@@ -40,6 +44,22 @@ class GamesText:
             "/mygames открывает карточку в личке. /roles показывает способности ролей. "
             "/settings во время набора меняет правила."
         ),
+        "wiki_spy": (
+            "🕵️ <b>Шпион</b>\n\n"
+            "<b>Начало.</b> Отправьте /spy в группе и вступите по ссылке. "
+            "Амон пришлёт каждому личную карточку со списком возможных локаций. "
+            "Все, кроме шпиона, узнают, где проходит игра.\n\n"
+            "<b>Обсуждение.</b> Задавайте вопросы в группе. Отвечайте так, чтобы показать, "
+            "что вы знаете место, и не выдать его шпиону. Шпиону нужно убедить остальных, "
+            "что он тоже знает локацию.\n\n"
+            "<b>Голосование.</b> Выберите подозреваемого в группе. Голос можно изменить, "
+            "пока не проголосовали все или не истекло время. Мирные побеждают, если шпион "
+            "набрал больше голосов, чем каждый из остальных. При ничьей или ошибке побеждает шпион.\n\n"
+            "<b>Угадать локацию.</b> Если попытка включена, шпион может выбрать место в личке "
+            "во время обсуждения или голосования. Выбор сразу завершает игру. "
+            "Верный ответ приносит победу шпиону, ошибка — мирным.\n\n"
+            "/mygames открывает карточку в личке. /settings настраивает партию во время набора."
+        ),
         "wiki_bunker": (
             "🛡 <b>Бункер</b>\n\n"
             "После катастрофы вы с другими игроками оказываетесь перед бункером. Мест внутри меньше, чем участников. Обсуждайте, кто поможет группе выжить, и вместе решайте, кто попадёт внутрь.\n\n"
@@ -61,8 +81,8 @@ class GamesText:
 
     @staticmethod
     def settings(state, group, screen="show", key=""):
-        is_bunker = state.get("game") == "bunker"
-        settings = bunker_config if is_bunker else configuration
+        game = state.get("game", "mafia")
+        settings = CONFIGS[game]
         info = settings.TYPE_INFO
         title, items = settings.GROUPS[group]
         rules = settings.config(state)
@@ -70,10 +90,14 @@ class GamesText:
             values = escape(json.dumps(rules, indent=4, ensure_ascii=False))
             return f'{info.emodzi} <b>{info.name}</b>\n<pre><code class="language-json">{values}</code></pre>'
         if screen == "json_input":
-            example = '"reveal_mode": "turn"' if is_bunker else '"night_seconds": 90'
+            example = {
+                "mafia": '"night_seconds": 90, "early_start": false',
+                "bunker": '"reveal_mode": "turn", "early_start": false',
+                "spy": '"discussion_seconds": 180, "allow_guess": true',
+            }[game]
             return ("✒️ <b>Отправьте новые настройки</b>\n\n"
                     "Отправьте JSON-объект в эту тему. Можно указать только изменённые поля.\n"
-                    f'<code>{{{example}, "early_start": false}}</code>')
+                    f'<code>{{{example}}}</code>')
         if screen == "input":
             item = items[key]
             if isinstance(item.default_value, str):
@@ -91,9 +115,10 @@ class GamesText:
         lines = [f"{item.emodzi} {item.name} — {item.display(rules[parameter])}"
                  for parameter, item in items.items()]
         text = f"{info.emodzi} <b>{info.name} ({title})</b>\n<blockquote>" + "\n".join(lines) + "</blockquote>"
-        if is_bunker:
+        if game == "bunker":
             if group == "categories":
                 text += f"\nПрофессия включена всегда. Оставьте хотя бы {rules['rounds']} характеристик с учётом профессии."
+        if game != "mafia":
             return text
         if group == "roles":
             text += "\nЧисло игроков для появления роли. 0 — выключить."
@@ -154,6 +179,8 @@ class GamesText:
     def card(row, uid):
         if row.game == "bunker":
             return bunker.card(row.state, uid)
+        if row.game == "spy":
+            return spy.card(row.state, uid)
         s = row.state
         player = s["players"][str(uid)]
         role = player["role"]
@@ -190,6 +217,8 @@ class GamesText:
     def lobby(row, timestamp):
         if row.game == "bunker":
             return bunker.lobby(row.state, timestamp)
+        if row.game == "spy":
+            return spy.lobby(row.state, timestamp)
         s = row.state
         count = len(s["players"])
         remaining = max(0, s["deadline"] - timestamp)
@@ -246,6 +275,8 @@ class GamesText:
     def results(state):
         if state.get("game") == "bunker":
             return bunker.results(state)
+        if state.get("game") == "spy":
+            return spy.results(state)
         winner = state["winner"]
         heading = {
             "town": "🏆 Мирные победили!",
@@ -310,6 +341,8 @@ class GamesText:
     def board(state, duration, closed=None):
         if state.get("game") == "bunker":
             return bunker.board(state, duration, closed)
+        if state.get("game") == "spy":
+            return spy.board(state, duration, closed)
         status = closed or state["status"]
         players = state["players"]
         votes = state["votes"]
