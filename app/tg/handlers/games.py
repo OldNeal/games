@@ -29,6 +29,19 @@ async def command(message: Message, command: CommandObject, service: GamesServic
     await service.command(command.command.lower(), command.args or "")
 
 
+def word_game_in_progress(message: Message):
+    thread_id = (message.message_thread_id or 0) if message.is_topic_message else 0
+    row = GamesService.word_parties.get((message.chat.id, thread_id))
+    return row is not None and row.state["status"] == "playing"
+
+
+@games_router.message(F.text, ~F.text.startswith("/"), word_game_in_progress)
+async def group_text(message: Message, service: GamesService, state: FSMContext = None):
+    if state and await state.get_state() == SettingsInput.value.state:
+        await state.clear()
+    await service.group_text(message.text.strip())
+
+
 @games_router.message(SettingsInput.value, F.text, F.chat.type != "private", ~F.text.startswith("/"))
 async def setting_value(message: Message, service: GamesService, state: FSMContext):
     data = await state.get_data()

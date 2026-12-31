@@ -4,12 +4,13 @@ from uuid import uuid4
 
 from app.exception.base import CoreError
 from app.exception.games import GameError, StaleBoardError
-from app.logic import bunker, bunker_config, configuration, mafia, spy, spy_config
+from app.logic import bunker, bunker_config, configuration, mafia, spy, spy_config, word_games
 from app.logic.base import BaseLogic
+from app.logic.word_config import CONFIGS as WORD_GAMES
 from app.validate.games import PartySession
 
-RULES = {"mafia": mafia, "bunker": bunker, "spy": spy}
-CONFIGS = {"mafia": configuration, "bunker": bunker_config, "spy": spy_config}
+RULES = {"mafia": mafia, "bunker": bunker, "spy": spy, **dict.fromkeys(WORD_GAMES, word_games)}
+CONFIGS = {"mafia": configuration, "bunker": bunker_config, "spy": spy_config, **WORD_GAMES}
 MANUAL_LOBBY_DEADLINE = 2**31 - 1
 LOBBY_EXTENSION_SECONDS = 180
 MAX_DOWNTIME = 86400
@@ -17,6 +18,7 @@ HEARTBEAT_SECONDS = 15
 SYNC_SECONDS = 120
 INSTANCE = uuid4().hex
 END = {"finished", "cancelled"}
+
 
 def now():
     return int(time.time())
@@ -26,7 +28,9 @@ def restore(s, previous, timestamp):
     if s.get("instance") == INSTANCE:
         return False
     s["instance"] = INSTANCE
-    if timestamp - (previous or s["deadline"]) > MAX_DOWNTIME:
+    if s.get("game") in WORD_GAMES:
+        s["events"].append({"text": "Амон вернулся. Можно продолжать.", "to": None})
+    elif timestamp - (previous or s["deadline"]) > MAX_DOWNTIME:
         RULES[s.get("game", "mafia")].cancel(s)
         s["events"] = [{"text": "Игра отменена из-за долгого простоя Амона.", "to": None}]
     else:
@@ -46,9 +50,15 @@ def restore(s, previous, timestamp):
 class GamesLogic(BaseLogic):
     async def create(self, thread_id: int, game: str = "mafia") -> PartySession:
         await self.client.game_account(self.tg_id)
-        state = RULES[game].new(self.tg_id, now())
-        state["invite"] = secrets.token_hex(10)
-        state["title"] = self.chat.title or {"bunker": "Бункер", "mafia": "Мафия", "spy": "Шпион"}[game]
+        if game in WORD_GAMES:
+            state = word_games.new(self.tg_id, now(), game)
+        else:
+            state = RULES[game].new(self.tg_id, now())
+            state["invite"] = secrets.token_hex(10)
+        state["title"] = self.chat.title or {
+            "bunker": "Бункер", "mafia": "Мафия", "spy": "Шпион",
+            "crocodile": "Крокодил", "whoami": "Кто я?",
+        }[game]
         row = await self.client.game_session_create(self.chat.id, thread_id, game, state)
         row.state["config"] = CONFIGS[game].new_party_config(row.state["config"])
         return PartySession.model_validate(row, from_attributes=True)
@@ -75,6 +85,11 @@ class GamesLogic(BaseLogic):
                         raise GameError("Неизвестный параметр.")
                     if call.action == "toggle" and isinstance(item.default_value, bool):
                         value = not catalog.config(state)[call.key]
+                    elif call.action.startswith("pick") and call.action[4:].isdigit():
+                        index = int(call.action[4:])
+                        if index >= len(item.choices):
+                            raise GameError("Выберите значение из списка.")
+                        value = list(item.choices)[index]
                     elif call.action == "default":
                         value = item.default_value
                     else:
@@ -166,7 +181,52 @@ class GamesLogic(BaseLogic):
 
         return await self.change(sid, apply)
 
-    async def action(self, call, thread_id, message_id):
+    async def guess(self, current, text):
+        uid = self.tg_id
+
+        def apply(row):
+            state = row.state
+            if row.game not in WORD_GAMES or state["phase"] != current.state["phase"]:
+                return False
+            if row.game == "whoami":
+                player = state["players"].get(str(uid))
+                if not player or player["revision"] != current.state["players"][str(uid)]["revision"]:
+                    return False
+            return word_games.guess(state, uid, self.user.full_name[:60], text)
+
+        return await self.change(current.id, apply)
+
+    def word_action(self, row, action, admin):
+        state = row.state
+        uid = self.tg_id
+        if action in ("start", "end"):
+            access = state["config"][f"{action}_access"]
+            creator = uid == state["creator"]
+            if not {"creator": creator, "admin": admin, "managers": creator or admin,
+                    "players": uid in row.players, "any": True}[access]:
+                raise GameError("Настройки партии не разрешают вам это действие.")
+        if action == "start":
+            word_games.start(state, now())
+        elif action == "end":
+            word_games.cancel(state)
+        elif action == "join":
+            word_games.join(state, uid, self.user.full_name[:60])
+        elif action == "leave":
+            word_games.leave(state, uid, now())
+        elif action == "skip":
+            word_games.skip(state, uid)
+        else:
+            raise GameError("Действие недоступно.")
+
+    async def word_command(self, sid, thread_id, action, admin=False):
+        def apply(row):
+            if row.game not in WORD_GAMES or (self.chat.id, thread_id) != (row.chat_id, row.thread_id):
+                raise GameError("Откройте тему партии.")
+            self.word_action(row, action, admin)
+
+        return await self.change(sid, apply)
+
+    async def action(self, call, thread_id, message_id, admin=False):
         def apply(row):
             state = row.state
             uid = self.tg_id
@@ -178,7 +238,14 @@ class GamesLogic(BaseLogic):
                     raise StaleBoardError("Это голосование устарело. Используйте последнее табло.")
             if call.phase != state["phase"]:
                 raise GameError("Эта кнопка устарела.")
-            if call.action == "leave" and dm:
+            if row.game in WORD_GAMES:
+                if dm and call.action != "leave":
+                    raise GameError("Откройте тему партии.")
+                source = "message" if state["status"] == "lobby" else "board_message"
+                if not dm and message_id != state.get(source):
+                    raise GameError("Используйте кнопки последнего табло.")
+                self.word_action(row, call.action, admin)
+            elif call.action == "leave" and dm:
                 if now() >= state["deadline"]:
                     raise GameError("Фаза завершается. Откройте /mygames ещё раз.")
                 RULES[row.game].leave(state, uid, now())
@@ -209,7 +276,7 @@ class GamesLogic(BaseLogic):
 
     async def expire(self, sid):
         def timeout(row):
-            if row.state["deadline"] > now():
+            if row.game in WORD_GAMES or row.state["deadline"] > now():
                 return False
             RULES[row.game].expire(row.state, now())
 

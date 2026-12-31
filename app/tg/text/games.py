@@ -6,7 +6,7 @@ from app.logic import mafia
 from app.logic.configuration import DEFAULTS, config
 from app.logic.games import CONFIGS
 from app.role_metadata import ROLE_METADATA, ROLES
-from app.tg.text import bunker, spy
+from app.tg.text import bunker, spy, word_games
 
 
 class GamesText:
@@ -21,6 +21,9 @@ class GamesText:
         "🕵️ <b>Шпион</b>\n"
         "Все, кроме шпиона, знают, где находятся. Задавайте друг другу вопросы и вычислите его, "
         "пока он не догадался, что это за место.\n\n"
+        "🐊 /crocodile — объясняйте слова и угадывайте их в чате.\n"
+        "🎭 /whoami — узнайте своего персонажа, задавая вопросы другим игрокам.\n"
+        "🏆 /score — посмотреть счёт в этих играх.\n\n"
         "📣 /mafia, /bunker или /spy — собрать игроков в группе\n"
         "⚙️ /settings — настроить партию во время набора\n"
         "🎭 /roles — узнать способности ролей\n"
@@ -30,6 +33,25 @@ class GamesText:
 
     wiki = {
         "wiki": "📚 <b>Справка по играм</b>\n\nВыберите игру, чтобы узнать правила и управление.",
+        "wiki_crocodile": (
+            "🐊 <b>Крокодил</b> · /crocodile\n\n"
+            "Нажмите «Присоединиться». Когда соберутся хотя бы двое, можно начинать. "
+            "Первого объясняющего Амон выберет случайно. Нажмите «Моё слово», если объясняете вы. "
+            "Объясняйте словами, избегая самого ответа и однокоренных слов.\n\n"
+            "Любой участник чата может отправить догадку отдельным сообщением. "
+            "Угадавший получает очко и объясняет следующее слово.\n\n"
+            "До старта выберите тайтл, лимит очков и пропуски в /settings. "
+            "Во время игры доступны /score, /leave и /endgame."
+        ),
+        "wiki_whoami": (
+            "🎭 <b>Кто я?</b> · /whoami\n\n"
+            "Нажмите «Присоединиться». От двух игроков можно начинать. "
+            "Кнопка «Персонажи» показывает только чужие имена. "
+            "Задавайте вопросы в чате без очереди. Для догадки отправьте имя отдельным сообщением. "
+            "За правильный ответ Амон даст очко и нового персонажа.\n\n"
+            "Можно присоединиться в любой момент. Правила выбирают в /settings до старта. "
+            "Счёт — /score, выход — /leave, завершение — /endgame."
+        ),
         "wiki_mafia": (
             "🎭 <b>Мафия</b>\n\n"
             "Мирные ищут мафию, а мафия старается остаться в большинстве. "
@@ -94,6 +116,8 @@ class GamesText:
                 "mafia": '"night_seconds": 90, "early_start": false',
                 "bunker": '"reveal_mode": "turn", "early_start": false',
                 "spy": '"discussion_seconds": 180, "allow_guess": true',
+                "crocodile": '"title": "lotm", "score_limit": 5, "violation": "change"',
+                "whoami": '"title": "lotm", "score_limit": 5, "skip_limit": 3',
             }[game]
             return ("✒️ <b>Отправьте новые настройки</b>\n\n"
                     "Отправьте JSON-объект в эту тему. Можно указать только изменённые поля.\n"
@@ -105,7 +129,7 @@ class GamesText:
                                     for code, label in item.choices.items())
                 return (f"✒️ <b>{item.emodzi} {item.name}</b>\n\n{item.description}\n\n"
                         f"Сейчас — {item.display(rules[key])} · По умолчанию — {item.display(item.default_value)}\n\n"
-                        f"Отправьте один из ключей в эту тему.\n{choices}")
+                        f"Нажмите кнопку или отправьте ключ в эту тему.\n{choices}")
             return (f"✒️ <b>Введите новое значение для «{item.emodzi} {item.name}»</b>\n\n"
                     f"{item.description}\n\n"
                     f"Сейчас — {item.display(rules[key])} · По умолчанию — {item.display(item.default_value)}\n"
@@ -177,6 +201,8 @@ class GamesText:
 
     @staticmethod
     def card(row, uid):
+        if row.game in word_games.TITLES:
+            return f"<b>{word_games.TITLES[row.game]}</b> · {escape(row.state['title'])}\nИграйте в группе.", []
         if row.game == "bunker":
             return bunker.card(row.state, uid)
         if row.game == "spy":
@@ -215,6 +241,8 @@ class GamesText:
 
     @staticmethod
     def lobby(row, timestamp):
+        if row.game in word_games.TITLES:
+            return word_games.lobby(row.state)
         if row.game == "bunker":
             return bunker.lobby(row.state, timestamp)
         if row.game == "spy":

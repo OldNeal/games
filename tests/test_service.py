@@ -12,6 +12,7 @@ from app.core import client
 from app.core.schemas import GameSession
 from app.service.games import GamesService
 from app.service.mutes import MafiaMutes
+from app.validate.games import PartySession
 from app.tg.handlers.games import games_router
 from app.tg.callback.games import CardsCall, GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
 from app.tg.text.games import GamesText
@@ -25,6 +26,7 @@ from datetime import datetime, timezone
 class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.enterContext(patch.object(GamesService, "mutes", MafiaMutes()))
+        self.enterContext(patch.object(GamesService, "word_parties", {}))
         GamesService.ready.set()
         GamesService.deadlines.clear()
         GamesService.reminders.clear()
@@ -83,9 +85,136 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         msg = self.message(uid, dm).model_copy(update={"message_id": message_id})
         query = CallbackQuery(id="1", from_user=msg.from_user, message=msg,
                               chat_instance="1", data=data).as_(self.bot)
+        state = FSMContext(storage=MemoryStorage(), key=StorageKey(bot_id=99, chat_id=msg.chat.id, user_id=uid))
         with patch.object(CallbackQuery, "answer", new_callable=AsyncMock) as answer:
-            await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot)
-            return answer.await_args.args[0]
+            await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot, state=state)
+            return answer.await_args.args[0] if answer.await_args.args else None
+
+    async def group_text(self, uid, text, thread=12):
+        msg = self.message(uid).model_copy(update={"text": text, "message_thread_id": thread})
+        await games_router.propagate_event(update_type="message", event=msg, bot=self.bot)
+
+    async def start_words(self, game, settings=""):
+        await self.command(1, game)
+        markup = self.bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertTrue(all(b.callback_data for line in markup.inline_keyboard for b in line))
+        if settings:
+            with patch.object(client, "game_sessions", return_value=[await client.game_session(11)]):
+                await self.command(1, "settings", settings)
+        for uid in (1, 2):
+            self.assertIn("Готово", await self.click(uid, "join", 0))
+        self.assertIn("не разрешают", await self.click(2, "start", 0))
+        self.assertIn("Готово", await self.click(1, "start", 0))
+        self.assertNotIn(11, GamesService.deadlines)
+        self.assertEqual(self.row["state"]["status"], "playing")
+        self.assertTrue(all(c.args[0] == -20 for c in self.bot.send_message.await_args_list))
+        return self.row["state"]
+
+    async def test_crocodile_group_answer_and_secret(self):
+        s = await self.start_words("crocodile", '{"title":"lotm","end_access":"creator"}')
+        uid, word = s["explainer"], s["word"]
+        self.assertNotIn(word, self.bot.send_message.await_args.args[1])
+        self.assertNotIn(word, await self.click(3 - uid, "secret", 1))
+        self.assertIn(word, await self.click(uid, "secret", 1))
+        before = self.row["version"]
+        await self.group_text(3, word, thread=13)
+        await self.group_text(3, "А сколько букв?")
+        self.assertEqual(before, self.row["version"])
+        await self.group_text(3, word)
+        self.assertEqual(self.row["state"]["explainer"], 3)
+        self.assertEqual(self.row["state"]["players"]["3"]["score"], 1)
+        self.assertIn("&lt;3&gt; — 1", self.bot.send_message.await_args.args[1])
+        self.assertIn("последнее", await self.click(uid, "secret", 1))
+        await self.command(2, "endgame")
+        self.assertEqual(self.row["state"]["status"], "playing")
+        await self.command(1, "endgame")
+        self.assertEqual(self.row["state"]["status"], "cancelled")
+        self.assertIn("Счёт", self.bot.send_message.await_args.args[1])
+        self.assertNotIn((-20, 12), GamesService.word_parties)
+
+    async def test_whoami_secret_recovery_and_score(self):
+        s = await self.start_words("whoami", '{"score_limit":2}')
+        own, other = (p["character"] for p in s["players"].values())
+        self.assertNotIn(own, self.bot.send_message.await_args.args[1])
+        self.assertIn("присоединитесь", await self.click(3, "secret", 1))
+        self.assertIn(other, await self.click(1, "secret", 1))
+        self.assertNotIn(own, await self.click(1, "secret", 1))
+        await self.click(3, "join", 1)
+        await self.click(3, "skip", 1)
+        self.assertEqual(self.row["state"]["players"]["3"]["skips"], 1)
+        await self.command(3, "leave")
+        await self.group_text(1, other)
+        self.assertEqual(self.row["state"]["players"]["1"]["score"], 0)
+        await self.group_text(1, own)
+        new = self.row["state"]["players"]["1"]["character"]
+        self.assertNotEqual(new, own)
+        GamesService.word_parties.clear()
+        service = GamesService(self.bot)
+        await service.change(11, service.logic.recover(11, 900), restored=True)
+        self.assertIn(new, await self.click(2, "secret", 1))
+        await self.command(2, "score")
+        self.assertIn("&lt;1&gt; — 1", self.bot.send_message.await_args.args[1])
+        await self.group_text(1, new)
+        self.assertEqual(self.row["state"]["winners"], [1])
+        self.assertIn("Победитель", self.bot.send_message.await_args.args[1])
+        self.assertFalse(GamesService.word_parties)
+
+    async def test_competing_guesses_for_one_word(self):
+        state = await self.start_words("crocodile")
+        # Both messages reach the service before either operation has saved the next round.
+        lock = GamesService.locks.setdefault(11, asyncio.Lock())
+        async with lock:
+            guesses = [asyncio.create_task(self.group_text(uid, state["word"])) for uid in (3, 4)]
+            await asyncio.sleep(0)
+        await asyncio.gather(*guesses)
+        state = self.row["state"]
+        self.assertIn(state["explainer"], (3, 4))
+        self.assertEqual(sum(p["score"] for p in state["players"].values()), 1)
+        self.assertEqual(state["phase"], 2)
+
+    async def test_whoami_skip_cannot_be_replayed(self):
+        await self.start_words("whoami")
+        self.bot.send_message.return_value = Obj(message_id=8)
+        self.assertIn("Готово", await self.click(1, "skip", 1))
+        self.assertIn("последнего табло", await self.click(1, "skip", 1))
+        self.assertEqual(self.row["state"]["players"]["1"]["skips"], 1)
+        self.assertIn("Готово", await self.click(2, "skip", 1, message_id=8))
+        self.assertEqual(self.row["state"]["players"]["2"]["skips"], 1)
+
+    async def test_word_settings_buttons_and_admin_start(self):
+        await self.command(1, "whoami")
+        for uid in (1, 2):
+            await self.click(uid, "join", 0)
+        with patch.object(client, "game_sessions", side_effect=lambda: [GameSession.model_validate(self.row)]):
+            await self.command(1, "settings", '{"start_access":"admin"}')
+            service = GamesService(self.bot, user=self.message(1).from_user, message=self.message(1))
+            row = (await service.logic.active())[0]
+            markup = service.IKB.settings(row, "rules", "input", "title")
+            data = next(b.callback_data for line in markup.inline_keyboard for b in line if "Повелитель" in b.text)
+            self.assertIn("свой редактор", await self.press(2, data, 8))
+            await self.press(1, data, 8)
+        self.assertEqual(self.row["state"]["config"]["title"], "lotm")
+        self.bot.get_chat_member.return_value = Obj(status="member")
+        self.assertIn("не разрешают", await self.click(1, "start", 0))
+        self.bot.get_chat_member.return_value = Obj(status="administrator")
+        self.assertIn("Готово", await self.click(3, "start", 0))
+        await self.command(1, "leave")
+        self.assertEqual(self.row["state"]["status"], "finished")
+
+    async def test_whoami_alerts_only_show_other_players(self):
+        from app.tg.text import word_games
+        from app.logic.word_content import CHARACTERS
+
+        s = await self.start_words("whoami")
+        for uid in range(3, len(CHARACTERS)):
+            games.word_games.join(s, uid, "🦊" * 60)
+        GamesService.schedule(PartySession.model_validate(self.row))
+        pages = word_games.page_count(s)
+        for page in range(pages):
+            result = await self.click(1, "secret", 1, page)
+            self.assertLessEqual(len(result.encode("utf-16-le")) // 2, 200)
+            self.assertNotIn(s["players"]["1"]["character"], result)
+            self.assertIn(s["players"][str(2 + page * word_games.PAGE_SIZE)]["character"], result)
 
     async def test_mute_only_after_message_in_game_topic(self):
         self.enterContext(patch("app.service.mutes.now", return_value=1000))
