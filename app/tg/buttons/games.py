@@ -1,10 +1,14 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from app.logic import bunker_config, configuration
+from app.logic import spy
 from app.logic.bunker_content import CATEGORIES, SPECIALS
+from app.logic.games import CONFIGS
 from app.role_metadata import ROLES
 from app.tg.buttons.base import BotIKB
 from app.tg.callback.games import CardsCall, GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
+
+
+SPY_PAGE_SIZE = 8
 
 
 class GamesIKB(BotIKB):
@@ -15,7 +19,7 @@ class GamesIKB(BotIKB):
         return InlineKeyboardMarkup(inline_keyboard=[*rows, [button]])
 
     def settings(self, row, group, screen="show", key=""):
-        settings = bunker_config if row.game == "bunker" else configuration
+        settings = CONFIGS[row.game]
         groups = settings.GROUPS
         revision = row.state.get("config_revision", 0)
 
@@ -94,6 +98,8 @@ class GamesIKB(BotIKB):
             self.builder.button(text="🎭 Мафия", callback_data=RoleCall(role="wiki_mafia"))
         if page != "wiki_bunker":
             self.builder.button(text="🛡 Бункер", callback_data=RoleCall(role="wiki_bunker"))
+        if page != "wiki_spy":
+            self.builder.button(text="🕵️ Шпион", callback_data=RoleCall(role="wiki_spy"))
         if page == "wiki_mafia":
             self.builder.button(text="🎭 Роли Мафии", callback_data=RoleCall(role="list"))
         if page != "wiki":
@@ -106,9 +112,8 @@ class GamesIKB(BotIKB):
             self.builder.button(text=item.title, callback_data=RoleCall(role=role))
         return self.builder.adjust(2).as_markup()
 
-    def controls(self, session, join_url=None, targets=(), private=False, private_url=None):
-        is_bunker = session.game == "bunker"
-        settings = bunker_config if is_bunker else configuration
+    def controls(self, session, join_url=None, targets=(), private=False, private_url=None, page=0):
+        settings = CONFIGS[session.game]
         rules = settings.config(session.state)
         state = session.state
         kb = self.builder
@@ -124,7 +129,7 @@ class GamesIKB(BotIKB):
             return kb.adjust(2).as_markup()
         if join_url:
             kb.button(text="🙋 Вступить", url=join_url)
-            if (rules["early_start"] or state.get("manual_lobby")) and not state["creator_left"]:
+            if (rules.get("early_start", True) or state.get("manual_lobby")) and not state["creator_left"]:
                 add("▶️ Начать игру", "start")
             if not state.get("manual_lobby"):
                 add("⏱ Продлить на 3 минуты", "extend")
@@ -132,7 +137,10 @@ class GamesIKB(BotIKB):
             kb.button(text=f"{settings.TYPE_INFO.emodzi} Настройки", callback_data=SettingsCall(
                 session=session.id, revision=state.get("config_revision", 0), group=next(iter(settings.GROUPS)),
             ))
-        if is_bunker:
+            return kb.adjust(1).as_markup()
+        if session.game == "spy":
+            return self.spy_controls(state, add, private, private_url, page)
+        if session.game == "bunker":
             return self.bunker_controls(session, rules, add, targets, private, private_url)
         night = ROLES[state["players"][str(self.tg_id)]["role"]].night if private and targets else None
         prefix = night.button if night else "🗳"
@@ -146,12 +154,44 @@ class GamesIKB(BotIKB):
                 add("🚪 Выйти из партии", "leave")
         elif state["status"] == "day":
             add("🤚 Не голосовать", "vote")
-        if private or join_url:
+        if private:
             return kb.adjust(1).as_markup() if kb.export() else None
         rows = [2] * (len(targets) // 2)
         if len(targets) % 2:
             rows.append(1)
         return kb.adjust(*rows, 1).as_markup()
+
+    def spy_controls(self, state, add, private, private_url, page):
+        kb = self.builder
+        if private:
+            if state["players"][str(self.tg_id)].get("left"):
+                return None
+            if spy.can_guess(state, self.tg_id):
+                locations = state["locations"]
+                start = page * SPY_PAGE_SIZE
+                end = min(start + SPY_PAGE_SIZE, len(locations))
+                for index in range(start, end):
+                    add(locations[index], "guess", index)
+                navigation = 0
+                if page > 0:
+                    add("◀️ Назад", "locations", page - 1)
+                    navigation += 1
+                if end < len(locations):
+                    add("Вперёд ▶️", "locations", page + 1)
+                    navigation += 1
+                add("🚪 Выйти из партии", "leave")
+                rows = [1] * (end - start)
+                if navigation:
+                    rows.append(navigation)
+                return kb.adjust(*rows, 1).as_markup()
+            add("🚪 Выйти из партии", "leave")
+        elif state["status"] == "vote":
+            for uid, player in state["players"].items():
+                if player["alive"]:
+                    add(f"🗳 {player['name']}"[:60], "vote", int(uid))
+        if not private and private_url:
+            kb.button(text="🎴 Моя карточка", url=private_url)
+        return kb.adjust(1).as_markup() if kb.export() else None
 
     def bunker_controls(self, session, rules, add, targets, private, private_url):
         state = session.state

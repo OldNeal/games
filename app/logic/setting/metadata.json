@@ -35,6 +35,11 @@
       "emodzi": "⚙️",
       "description": "Правила, роли, таймеры и состав игроков в Мафии."
     },
+    "spy": {
+      "name": "Настройки шпиона",
+      "emodzi": "⚙️",
+      "description": "Правила, таймеры и состав игроков в «Шпионе»."
+    },
     "bunker": {
       "name": "Настройки бункера",
       "emodzi": "⚙️",
@@ -383,6 +388,69 @@
         "min_value": 0,
         "max_value": 15,
         "zero_label": "Выключено"
+      }
+    },
+    "spy": {
+      "lobby_seconds": {
+        "name": "Набор игроков, сек.",
+        "group": "timers",
+        "emodzi": "📣",
+        "description": "Время на сбор участников.",
+        "default_value": 180,
+        "min_value": 10,
+        "max_value": 3600
+      },
+      "discussion_seconds": {
+        "name": "Обсуждение, сек.",
+        "group": "timers",
+        "emodzi": "💬",
+        "description": "Время на вопросы и ответы перед голосованием.",
+        "default_value": 480,
+        "min_value": 10,
+        "max_value": 1800
+      },
+      "vote_seconds": {
+        "name": "Голосование, сек.",
+        "group": "timers",
+        "emodzi": "🗳",
+        "description": "Время на выбор подозреваемого.",
+        "default_value": 90,
+        "min_value": 10,
+        "max_value": 600
+      },
+      "min_players": {
+        "name": "Игроков для старта",
+        "group": "players",
+        "emodzi": "🚦",
+        "description": "Сколько игроков нужно, чтобы начать партию.",
+        "default_value": 4,
+        "min_value": 4,
+        "max_value": 16
+      },
+      "max_players": {
+        "name": "Лимит игроков",
+        "group": "players",
+        "emodzi": "👥",
+        "description": "Сколько игроков могут вступить в партию.",
+        "default_value": 12,
+        "min_value": 4,
+        "max_value": 16
+      },
+      "location_count": {
+        "name": "Число локаций",
+        "group": "rules",
+        "emodzi": "🗺",
+        "description": "Сколько мест войдёт в список для этой партии.",
+        "default_value": 24,
+        "min_value": 2,
+        "max_value": 60
+      },
+      "allow_guess": {
+        "name": "Угадывание локации",
+        "group": "rules",
+        "emodzi": "🔍",
+        "description": "Шпион может один раз угадать локацию во время обсуждения или голосования.",
+        "default_value": true
       }
     },
     "bunker": {
