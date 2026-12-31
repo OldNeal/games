@@ -22,6 +22,12 @@ class HistoryCall(CallbackData, prefix="history"):
     page: int = -1
 
 
+class CardsCall(CallbackData, prefix="cards"):
+    session: int
+    action: str = "open"
+    page: int = 0
+
+
 class SettingsCall(CallbackData, prefix="settings"):
     session: int
     revision: int

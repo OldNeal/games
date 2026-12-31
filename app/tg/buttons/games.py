@@ -4,7 +4,7 @@ from app.logic import bunker_config, configuration
 from app.logic.bunker_content import CATEGORIES, SPECIALS
 from app.role_metadata import ROLES
 from app.tg.buttons.base import BotIKB
-from app.tg.callback.games import GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
+from app.tg.callback.games import CardsCall, GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
 
 
 class GamesIKB(BotIKB):
@@ -74,6 +74,16 @@ class GamesIKB(BotIKB):
                 self.builder.button(text="Вперёд ▶️", callback_data=HistoryCall(session=sid, page=page + 1))
         return self.builder.as_markup()
 
+    def bunker_cards(self, sid, page, total):
+        kb = self.builder
+        if page > 0:
+            kb.button(text="◀️ Назад", callback_data=CardsCall(session=sid, action="page", page=page - 1))
+        if page + 1 < total:
+            kb.button(text="Вперёд ▶️", callback_data=CardsCall(session=sid, action="page", page=page + 1))
+        kb.button(text="🔄 Обновить", callback_data=CardsCall(session=sid, action="page", page=page))
+        kb.button(text="✖️ Закрыть", callback_data=CardsCall(session=sid, action="close"))
+        return kb.adjust(2).as_markup()
+
     def menu(self):
         self.builder.button(text="📚 Справка", callback_data=RoleCall(role="wiki"))
         self.builder.button(text="🎭 Роли", callback_data=RoleCall(role="list"))
@@ -123,7 +133,7 @@ class GamesIKB(BotIKB):
                 session=session.id, revision=state.get("config_revision", 0), group=next(iter(settings.GROUPS)),
             ))
         if is_bunker:
-            return self.bunker_controls(state, rules, add, targets, private, private_url)
+            return self.bunker_controls(session, rules, add, targets, private, private_url)
         night = ROLES[state["players"][str(self.tg_id)]["role"]].night if private and targets else None
         prefix = night.button if night else "🗳"
         for uid in targets:
@@ -143,7 +153,8 @@ class GamesIKB(BotIKB):
             rows.append(1)
         return kb.adjust(*rows, 1).as_markup()
 
-    def bunker_controls(self, state, rules, add, targets, private, private_url):
+    def bunker_controls(self, session, rules, add, targets, private, private_url):
+        state = session.state
         status = state["status"]
         players = state["players"]
         kb = self.builder
@@ -162,6 +173,7 @@ class GamesIKB(BotIKB):
                 add("🚪 Выйти из партии", "leave")
         elif private_url:
             kb.button(text="🎴 Моя карточка", url=private_url)
+            kb.button(text="👥 Карточки игроков", callback_data=CardsCall(session=session.id))
 
         if status == "vote" and private == rules["secret_vote"]:
             if not private:
@@ -169,4 +181,8 @@ class GamesIKB(BotIKB):
             for uid in targets:
                 label = f"🗳 {players[str(uid)]['name']}" if uid else "🤚 Воздержаться"
                 add(label[:60], "vote", uid)
-        return kb.adjust(1).as_markup() if kb.export() else None
+        if not kb.export():
+            return None
+        if not private and private_url:
+            return kb.adjust(2, 1).as_markup()
+        return kb.adjust(1).as_markup()

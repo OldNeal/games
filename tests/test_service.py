@@ -13,7 +13,7 @@ from app.core.schemas import GameSession
 from app.service.games import GamesService
 from app.service.mutes import MafiaMutes
 from app.tg.handlers.games import games_router
-from app.tg.callback.games import GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
+from app.tg.callback.games import CardsCall, GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
 from app.tg.text.games import GamesText
 from app.role_metadata import ROLES
 from aiogram.types import Message, CallbackQuery, User, Chat, Update
@@ -75,11 +75,14 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         await games_router.propagate_event(update_type="message", event=msg, bot=self.bot)
 
     async def click(self, uid, action, phase, target=0, dm=False, owner=None, message_id=7):
-        msg = self.message(uid, dm).model_copy(update={"message_id": message_id})
         fields = dict(action=action, session=11, phase=phase, target=target)
         call = PrivateGameCall(tg_id=owner or uid, **fields) if dm else GameCall(**fields)
+        return await self.press(uid, call.pack(), message_id, dm)
+
+    async def press(self, uid, data, message_id, dm=False):
+        msg = self.message(uid, dm).model_copy(update={"message_id": message_id})
         query = CallbackQuery(id="1", from_user=msg.from_user, message=msg,
-                              chat_instance="1", data=call.pack()).as_(self.bot)
+                              chat_instance="1", data=data).as_(self.bot)
         with patch.object(CallbackQuery, "answer", new_callable=AsyncMock) as answer:
             await games_router.propagate_event(update_type="callback_query", event=query, bot=self.bot)
             return answer.await_args.args[0]
@@ -135,6 +138,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.click(1, "start", 0)
             state = self.row["state"]
             self.assertEqual(state["status"], "reveal")
+            board = next(c for c in self.bot.send_message.await_args_list if "🗂 <b>Раскрытие</b>" in c.args[1])
+            links = board.kwargs["reply_markup"].inline_keyboard[0]
+            self.assertEqual(links[0].url, "https://t.me/test_bot?start=mygames")
+            self.assertEqual(CardsCall.unpack(links[1].callback_data).session, 11)
             await self.command(1, "start", "mygames", True)
             card = self.bot.send_message.await_args
             self.assertEqual(card.args[0], 1)
@@ -143,15 +150,34 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.click(1, "reveal", reveal.phase, reveal.target, dm=True)
             selected = self.row["state"]
             profession = selected["players"]["1"]["profile"]["profession"]
-            self.assertIn("<b>&lt;1&gt;</b>\n<blockquote expandable>🔒 Карточка закрыта</blockquote>", GamesText.board(selected, 10))
+            self.bot.send_message.return_value = Obj(message_id=8)
+            await self.press(2, links[1].callback_data, 7)
+            panel = self.bot.send_message.await_args
+            self.assertEqual((panel.args[0], panel.kwargs["message_thread_id"]), (-20, 12))
+            self.assertIn("Пока ничего не раскрыто", panel.args[1])
+            self.assertNotIn(profession, panel.args[1])
+            self.bot.send_message.return_value = Obj(message_id=7)
             self.assertFalse(selected["events"])
             service = GamesService(self.bot)
             await service.change(11, service.logic.recover(11, 1000), restored=True)
             self.assertEqual(self.row["state"]["pending"], selected["pending"])
             for uid in range(2, 5):
                 await self.click(uid, "reveal", reveal.phase, reveal.target, dm=True)
-            self.assertIn(f"<b>&lt;1&gt;</b>\n<blockquote expandable>• Профессия — {profession}</blockquote>", GamesText.board(self.row["state"], 10))
+            sent_count = self.bot.send_message.await_count
+            await self.press(2, links[1].callback_data, 7)
+            self.assertEqual(self.bot.send_message.await_count, sent_count)
+            updated = self.bot.edit_message_text.await_args
+            self.assertEqual(updated.kwargs["message_id"], 8)
+            cards = updated.args[0]
+            self.assertIn(f"<b>&lt;1&gt;</b>\n<blockquote expandable>Профессия — {profession}</blockquote>", cards)
+            self.assertNotIn("Тайна —", cards)
+            self.assertNotIn("Профессия —", GamesText.board(self.row["state"], 10))
+            self.assertIn(profession, GamesText.history_pages(self.row["state"])[0])
             self.assertEqual(self.row["state"]["status"], "discussion")
+            close = updated.kwargs["reply_markup"].inline_keyboard[-1][-1]
+            await self.press(2, close.callback_data, 8)
+            self.bot.delete_message.assert_awaited_once_with(chat_id=-20, message_id=8)
+            self.assertNotIn("cards_message", self.row["state"])
             for step in range(10):
                 state = self.row["state"]
                 if state["status"] == "finished":
@@ -168,11 +194,11 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(11, GamesService.deadlines)
             self.assertEqual(len(self.row["state"]["survivors"]), 2)
             summaries = [call.args[0] for call in self.bot.edit_message_text.await_args_list
-                         if "Голосование завершено" in call.args[0]]
+                         if "голосование завершено" in call.args[0].lower()]
             self.assertEqual(len(summaries), len(self.row["state"]["results"]))
             self.assertNotIn("→", summaries[0])
 
-    async def test_bunker_board_limits_expandable_player_cards(self):
+    async def test_bunker_cards_fit_telegram_limit(self):
         from app.logic import bunker
 
         state = bunker.new(1, 1000)
@@ -184,9 +210,12 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             player["revealed"] = list(player["profile"])
         board = GamesText.board(state, 20)
         self.assertLessEqual(len(board.encode("utf-16-le")), 8192)
-        self.assertEqual(board.count("<blockquote expandable>"), 16)
-        self.assertEqual(board.count("</blockquote>"), 16)
         self.assertNotIn("<" * 60, board)
+        pages = list(GamesText.bunker_cards(state))
+        self.assertEqual(sum(page.count("<blockquote expandable>") for page in pages), 16)
+        for page in pages:
+            self.assertLessEqual(len(page.encode("utf-16-le")), 8192)
+            self.assertEqual(page.count("<blockquote expandable>"), page.count("</blockquote>"))
 
     async def test_lobby_controls_for_both_games(self):
         for game in ("mafia", "bunker"):

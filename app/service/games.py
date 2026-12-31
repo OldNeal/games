@@ -72,6 +72,50 @@ class GamesService(BaseService):
         else:
             await self.answer([AnswerBody(text=self.text.menu, reply_markup=self.IKB.menu())])
 
+    async def bunker_cards(self, call):
+        async with self.locks.setdefault(call.session, asyncio.Lock()):
+            row = await self.logic.client.game_session(call.session)
+            state = row.state
+            if (row.game != "bunker" or state["status"] in END | {"lobby"}
+                    or (row.chat_id, row.thread_id) != (self.chat.id, self.thread_id)):
+                raise GameError("Откройте карточки в теме текущей партии.")
+            if self.tg_id != state["creator"] and str(self.tg_id) not in state["players"]:
+                raise GameError("Карточки доступны участникам партии и её создателю.")
+            message = state.get("cards_message")
+            source = state.get("board_message") if call.action == "open" else message
+            if not source or source != self.message.message_id:
+                raise GameError("Откройте карточки с текущего табло.")
+            if call.action == "close":
+                await self.bot.delete_message(chat_id=row.chat_id, message_id=message)
+                state.pop("cards_message")
+                await self.logic.save(row)
+                await self.callback.answer("Карточки закрыты")
+                return
+            if call.action not in ("open", "page"):
+                raise GameError("Откройте карточки с текущего табло.")
+            pages = list(self.text.bunker_cards(state))
+            page = min(max(call.page, 0), len(pages) - 1)
+            text = pages[page]
+            if len(pages) > 1:
+                text += f"\n\n📄 {page + 1} из {len(pages)}"
+            body = AnswerBody(text=text, reply_markup=self.IKB.bunker_cards(row.id, page, len(pages)))
+            if message:
+                try:
+                    await self.group(row, body.model_copy(update={"edit_message": True}), message)
+                except TelegramBadRequest as exc:
+                    if "not modified" in str(exc):
+                        await self.callback.answer("Карточки уже актуальны")
+                        return
+                    if "message to edit not found" not in str(exc):
+                        raise
+                else:
+                    await self.callback.answer("Карточки обновлены")
+                    return
+            [sent] = await self.group(row, body)
+            state["cards_message"] = sent.message_id
+            await self.logic.save(row)
+            await self.callback.answer("Карточки открыты")
+
     async def settings(self, call=None, args="", state=None, editor_id=None):
         if self.chat.type == "private" or self.message.sender_chat:
             raise GameError("Откройте /settings от своего имени в теме партии.")
@@ -489,6 +533,8 @@ class GamesService(BaseService):
             else:
                 await self.clear_buttons(row.chat_id, state["board_message"])
         if state["status"] in END:
+            if state.get("cards_message"):
+                await self.clear_buttons(row.chat_id, state["cards_message"])
             return
         await self.board(row)
         recipients = set(state.get("card_updates", []))

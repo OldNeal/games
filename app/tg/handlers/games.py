@@ -5,7 +5,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from app.service.games import GamesService
-from app.tg.callback.games import GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
+from app.tg.callback.games import CardsCall, GameCall, HistoryCall, PrivateGameCall, RoleCall, SettingsCall
 from app.tg.middlewares import BotLogMiddleware, ExceptionMiddleware, MafiaMuteMiddleware, ServiceMiddleware
 from config import cmds
 
@@ -52,6 +52,11 @@ async def settings(callback: CallbackQuery, callback_data: SettingsCall, service
 @games_router.callback_query(RoleCall.filter())
 async def role(callback: CallbackQuery, callback_data: RoleCall, service: GamesService):
     await service.role(callback_data.role)
+
+
+@games_router.callback_query(CardsCall.filter())
+async def cards(callback: CallbackQuery, callback_data: CardsCall, service: GamesService):
+    await service.bunker_cards(callback_data)
 
 
 @games_router.callback_query(HistoryCall.filter())

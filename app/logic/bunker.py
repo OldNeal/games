@@ -48,8 +48,9 @@ def new(creator, now):
     }
 
 
-def _emit(s, text):
-    s["events"].append({"text": text, "to": None})
+def _emit(s, text, *, announce=True):
+    if announce:
+        s["events"].append({"text": text, "to": None})
     s["history"].setdefault(str(s["round"]), []).append(text)
 
 
@@ -168,7 +169,7 @@ def _reveal(s, uid, category):
     player = s["players"][str(uid)]
     player["revealed"].append(category)
     s["card_updates"].append(uid)
-    _emit(s, f"📂 {player['name']} · {CATEGORIES[category]} — {player['profile'][category]}")
+    _emit(s, f"📂 {player['name']} · {CATEGORIES[category]} — {player['profile'][category]}", announce=False)
 
 
 def _auto_reveal(s, now):
@@ -290,7 +291,7 @@ def _vote(s, uid, target, now):
     if not s["config"]["secret_vote"]:
         name = s["players"][key]["name"]
         choice = s["players"][str(target)]["name"] if target else "воздержался"
-        _emit(s, f"🗳 {name} → {choice}")
+        _emit(s, f"🗳 {name} → {choice}", announce=False)
     if not s["config"]["change_vote"] and not waiting_players(s):
         _resolve(s, now)
 
@@ -332,7 +333,7 @@ def _resolve(s, now):
     player = s["players"][str(victim)]
     player["alive"] = False
     s["round_votes"] -= 1
-    _emit(s, f"🚪 {player['name']} покидает группу.")
+    _emit(s, f"🚪 {player['name']} покидает группу.", announce=False)
     _open_vote(s, now)
 
 
